@@ -1,0 +1,9 @@
+# Test material from SDG (includes the secret recipe): never commit or push
+docs/SDG_DSPractice_TechnicalTest_GenAI/
+
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.env
+*.gguf
