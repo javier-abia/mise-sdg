@@ -7,6 +7,7 @@ import typer
 from bakers.core.config import Config, ConfigError, load_config
 from bakers.core.models import ChecksumError, pull_model
 from bakers.core.secrets import init_secrets
+from bakers.ingest.parse import discover, parse
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 models_app = typer.Typer(no_args_is_help=True, help="Local GGUF models.")
@@ -31,9 +32,13 @@ def _todo(issue: int) -> NoReturn:
 
 
 @app.command()
-def ingest() -> None:
-    """Parse, label and index the dataset."""
-    _todo(4)
+def ingest(ctx: typer.Context) -> None:
+    """Parse, label and index the dataset. For now: parse and template-check (#4)."""
+    cfg: Config = ctx.obj
+    for path in discover(cfg.settings.dataset_dir / "Datasets"):
+        doc = parse(path)
+        color = "red" if doc.template == "fail" else None
+        typer.secho(f"{path.name:32} {doc.parser:10} template: {doc.template}", fg=color)
 
 
 @app.command("eval")
