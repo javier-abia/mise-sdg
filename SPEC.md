@@ -1,0 +1,423 @@
+# Mise: spec
+
+Role-aware "talk with your data" assistant for a bakery (SDG Group GenAI technical test).
+**Mise** is the product name. The Python package and CLI are **`bakers`**, because `mise` clashes with the mise dev tool.
+
+This file says **what to build**. The full reasoning, the discarded options and the slide material are kept outside the repo, in the design notes. Requirement IDs (`ROL-04`, `AGT-02`…) refer to the test PDF's requirements.
+
+---
+
+## 1. Goals and constraints
+
+**Goals**
+- Four roles (baker, sales, HR, co-founder). Each role sees only its own data, and **code** enforces that, never the LLM.
+- At least 3 agents with their own tools, reached over MCP: **retrieval**, **sales**, **kitchen**. The co-founder also gets an **assistant** agent, and ingestion uses an offline agent.
+- Everything runs locally with open models. Answers stream, cite their sources, and are near-real-time on the target hardware.
+- Behaviour lives in config files (YAML and prompts), not in code.
+- Quality and speed are measured, not just claimed: an eval set, ablations and a benchmark table.
+
+**Non-goals**
+- Multi-turn memory (EXT-01), scheduled ingestion (EXT-02), monitoring (EXT-06) and voice. These are extensions, added only after the core works.
+- The HR feature (ROL-03) is **designed on slides, not built**. HR gets the plain document chat.
+- No ACP/A2A, no text-to-SQL, no ingredient substitutions, no HyDE or multi-query.
+- The repo is built to be **read** by reviewers, not run by them.
+
+**Target hardware (sizes everything)**
+| Part | Spec | Consequence |
+| --- | --- | --- |
+| GPU | GTX 1050 Ti, 4 GB, Pascal sm_61; the desktop already uses ~0.7 GB | Generator only. CUDA 12 images only (CUDA 13 dropped Pascal) |
+| CPU | i5-8400, 6 cores | Embedder, reranker, BM25 |
+| RAM | 16 GB, ~8 GB free | No MoE models |
+
+**Language:** English only, for the UI, the corpus, the eval set and the demo.
+
+---
+
+## 2. Architecture
+
+```mermaid
+flowchart TD
+  UI["ui: Streamlit (Mise)"] -->|"JWT, server side"| API["api: FastAPI<br/>verify JWT → role"]
+  API --> R{"Router<br/>bge-m3 similarity + keyword overrides<br/>(only agents the role allows)"}
+  R -->|"confident match to a forbidden agent"| X["fixed refusal (no LLM)"]
+  R --> E["Entry agent (PydanticAI, in-process)"]
+  E -->|"agents as tools, role-checked"| E
+  E -->|"MCP over HTTP + JWT header"| MCP["mcp: /docs /sales /kitchen /secret"]
+  MCP --> QD[("qdrant<br/>bakery · hr · general · strategy")]
+  MCP --> DD[("DuckDB in memory<br/>over the CSVs")]
+  MCP --> RJ[("recipe JSON<br/>+ encrypted secret")]
+  MCP --> EMB["embed: bge-m3 (CPU)"]
+  MCP --> RR["rerank: bge-reranker-v2-m3 (CPU)"]
+  E --> LLM["llm: llama-server, ~4B Q4_K_M (GPU)"]
+  ING["ingest (one-shot)"] --> QD
+  ING --> RJ
+```
+
+| Piece | Choice | Reason |
+| --- | --- | --- |
+| LLM runtime | `llama-server` (llama.cpp), dense ~3–4B Q4_K_M, fully on the GPU | Fits in 4 GB. In RAG the retrieved documents carry the knowledge, so a small model is enough |
+| Embedder / reranker | bge-m3 / bge-reranker-v2-m3, GGUF on `llama-server`, CPU | Leaves the GPU to the generator. Same API as the LLM |
+| Orchestration | PydanticAI | Validated output with automatic retries (the 4B model needs them), built-in MCP. The flow never loops back, so no graph framework is needed |
+| Tools | One MCP server over HTTP, with sub-servers mounted per agent | Clear security boundary. The tools don't depend on the framework |
+| Agent ↔ agent | In-process delegation (agents as tools) | One author, one process, one GPU slot, so a protocol would add nothing. Exposing an agent over A2A later only needs a thin wrapper |
+| Vector store | Qdrant, **one collection per domain**, dense + BM25 hybrid with RRF | Local hybrid search, payload filters, a dashboard. Chroma has no local hybrid search |
+| Tabular data | DuckDB in memory over the original CSVs | `read_csv`, `regexp_extract`, date functions. No separate ETL |
+| Backend / UI | FastAPI + SSE / Streamlit | Typed streaming events. Streamlit chat primitives |
+
+---
+
+## 3. Roles and access control
+
+**Rule: the LLM never decides access.** There are three layers, and all of them are enforced in code:
+
+| Layer | Where | Blocks |
+| --- | --- | --- |
+| Identity | FastAPI verifies the JWT on every request. The role comes **only** from the token | Forged or edited roles. There is no `role` field in any request body |
+| Capability | Router and per-role toolsets built from `roles.yaml` | Agents and tools the role lacks. They are never registered, so the model can't call them |
+| Data | The MCP server reads the JWT (HTTP header, never the prompt) and maps role → collections | Reading other collections. Any `collection` argument from the model is ignored |
+
+```yaml
+# config/roles.yaml
+roles:
+  baker:     { collections: [bakery, general],               agents: [retrieval, kitchen],                   default: retrieval, persona: prompts/persona/baker.md }
+  sales:     { collections: [],                              agents: [sales],                                default: sales,     persona: prompts/persona/sales.md }
+  hr:        { collections: [hr, general],                   agents: [retrieval],                            default: retrieval, persona: prompts/persona/hr.md }
+  cofounder: { collections: [bakery, hr, general, strategy], agents: [assistant, retrieval, sales, kitchen], default: assistant, persona: prompts/persona/cofounder.md, secret_access: true }
+```
+
+- The persona only sets tone and vocabulary (ROL-06). It grants no access.
+- **Delegation is role-checked:** an agent can call another agent only if the role allows that agent. For example, the baker's kitchen agent can call retrieval but never sales.
+- **Secret recipe (ROL-04/07):**
+  - Never in Qdrant. The text and the recipe JSON are Fernet-encrypted at rest.
+  - Readable only through `/secret/get_secret_recipe`. That path is attached only when `secret_access: true`, and the MCP server checks the role again.
+  - Kept out of the answer cache, the logs and the memory. The only log entry is an audit line (`secret accessed by <user> at <ts>`).
+  - **Output guard:** if a non-co-founder answer contains any of a few distinctive phrases from the recipe, the answer is blocked. This guard should never fire.
+- The kitchen tools can't read the secret recipe (no scaling), so there is only one way to read it.
+- **Refusals** never mention what other roles can see.
+
+**Demo users** (`config/users.yaml`, bcrypt hashes): `ana` baker · `sam` sales · `helen` hr · `carla` cofounder. The credentials are shown on the login page. JWTs expire after 8 h, with no refresh tokens.
+
+---
+
+## 4. Agents
+
+Each agent is defined in config (`config/agents.yaml`: system prompt, MCP paths, output type, router examples), not as a class. Adding an agent or a role means editing YAML.
+
+| Agent | Reached by | Tools | Notes |
+| --- | --- | --- | --- |
+| retrieval (AGT-02) | baker, hr, co-founder | `/docs`: `search_docs` | See §6 |
+| sales (AGT-03) | sales, co-founder | `/sales`: `get_sales`, `get_ratings`, `sales_report` | See §7 |
+| kitchen (AGT-04, custom) | baker, co-founder | `/kitchen`: `get_recipe`, `scale_recipe`, `convert_units`, `find_by_allergen`; may delegate to retrieval | All the maths happens in the tools |
+| assistant | co-founder (entry agent) | retrieval, sales and kitchen as tools; `/secret`: `get_secret_recipe` | Cross-area questions ("Lemonade ratings + its recipe: what should we fix?") |
+| ingestion (offline) | nobody (ETL only) | in-process, read-only (§5) | Not on MCP. No chat role can reach it |
+
+**Router.** It filters to the role's agents first. It then matches the question with bge-m3 against ~5–10 example questions per agent, plus keyword overrides ("for N people", "in grams" → kitchen). There is no LLM call.
+- A confident match to a forbidden agent gets a fixed refusal.
+- A low-confidence match goes to the role's `default` agent.
+
+**Limits.**
+- At most **5 LLM requests per question** (PydanticAI `UsageLimits`). When the limit is hit, the agent answers with what it has and `partial: true`.
+- **Final answer = the entry agent's output, with the role's persona in its system prompt.** There is no separate composer call (see §14).
+- **Plan B (documented, not built unless needed):** if the 4B model picks tools badly, replace the entry agents with fixed code plans.
+
+---
+
+## 5. Ingestion
+
+`bakers ingest` runs as a one-shot compose service. It is idempotent: a content hash per file means unchanged files are skipped. **Default deny:** a file that isn't in the manifest, or has `include: false`, is never indexed.
+
+```mermaid
+flowchart LR
+  F["Datasets/"] --> H{"hash changed?"} -->|yes| P["parse"] --> V{"template check"}
+  V -->|fail| P2["pdftotext fallback / flag"] --> L
+  V -->|ok| L["label: rules + ingestion agent<br/>(stricter wins)"]
+  L --> MP["manifest.proposed.yaml"] --> HU{"human approves"} --> M["config/manifest.yaml"]
+  M --> J["recipe JSON"] & C["chunks → bge-m3 + BM25 → Qdrant"]
+```
+
+### Manifest (DAT-02/03)
+`config/manifest.yaml` is **committed**. It is the reviewed artefact and the evidence for DAT-03. Each entry is `file → {domain, include, reason, flags}`.
+
+| Files | Domain | Include | Reason |
+| --- | --- | --- | --- |
+| 001–005, 008–026 (24 recipes) | `bakery` | yes | Core content for bakers |
+| 029 (`file_29.docx`), 030, 031 | — | **no** | Fake recipes: engine parts in the recipe template |
+| 006, 007 | — | **no** | Off-topic NLP papers, ~40% of all words. They would crowd real content out of retrieval |
+| 027 | `strategy` | yes | Virality report for executives → co-founder only |
+| 034 | `general` | yes | Fire evacuation plan for all personnel |
+| 035 | `bakery` | yes | Food safety manual. Drop its table of contents when chunking |
+| 036 | `bakery` | yes, **`ING-REP-001` only** | Two conflicting versions in one file. `NUTR-ALL-001` contains LLM boilerplate and wrong values |
+| 032, 033 | `hr` | yes | Dress code, vacation policy |
+| 028 (xlsx) | — | not embedded | Data for `convert_units` |
+| `SDG_SECRET_CAKE_RECIPE.pdf` | — | never indexed | Parsed to recipe JSON, then encrypted |
+
+Don't rely on the `file_0NN` naming pattern (`file_29.docx` breaks it).
+
+### Parsing
+- **pdf/docx/xlsx:** AnyDoc (`firecrawl-anydoc`). **md/txt:** read directly. Normalise headings, because AnyDoc outputs `##` for PDFs but `**bold**` for docx.
+- **Template check** on every recipe: all 7 sections present and in order (Ingredients, Preparation time, Utensils needed, Preparation instructions, Number of servings, Nutritional information, Allergen information).
+  - If the check fails, re-parse with `pdftotext`; if that also fails, flag the file.
+  - This is known to catch 008 and 011.
+- Remove duplicate chunks by content hash (022 contains the whole recipe twice).
+
+### Recipe JSON (rules + Pydantic, no LLM)
+```json
+{
+  "doc_id": "file_002", "product": "Lemon Pie", "sold_product": "Lemon Pie",
+  "ingredients": [{"group": "For the pastry", "qty": 250, "unit": "g", "name": "plain flour", "note": "plus extra for dusting"}],
+  "servings": {"min": 8, "max": 8, "unit": "servings"},
+  "time": {"active_min": 35, "inactive_min": 90},
+  "utensils": ["Rolling pin"], "steps": ["..."],
+  "nutrition": {"calories_kcal": {"min": 350, "max": 450}},
+  "allergens": {"contains": ["gluten", "eggs", "milk"], "may_contain": [], "conditional": [{"allergen": "nuts", "if": "using almond extract"}]}
+}
+```
+- Allergens use the **EU-14** names. Lines that don't parse go to a review list, never to an LLM.
+- `sold_product` links the 6 recipes of products the shop sells to the sales data. Cheesecake has no public recipe: it is the secret one.
+
+### Chunking and payload
+- **Recipes:** one chunk per template section, prefixed with the title ("Lemon Pie — Allergen information: …").
+- **Long documents:** split by heading, at most ~250 tokens per chunk.
+- **Payload fields:** `doc_id`, `source`, `domain`, `doc_type` (recipe|procedure|policy|reference|strategy), `product`, `section`, `allergens`, `page`, `chunk_index`, `content_hash`, `text`.
+- **Payload indexes** on `doc_type`, `product`, `section`, `allergens`.
+- **Named vectors:** `dense` (bge-m3) and `bm25` (sparse, generated by Qdrant with `qdrant/bm25`, `modifier: idf`). Fall back to FastEmbed if the pinned Qdrant version lacks built-in BM25.
+
+### Ingestion agent (ROL-09)
+- Runs offline on the same generator, one document per run, at most ~5 steps.
+- **Read-only tools:** `get_outline`, `read_section` (≤400 tokens), `find_similar`, `check_ingredients` (share of the ingredients found in the 028/036 food list).
+- **Output:** `{domain, include, flags[], reason, confidence}`. The flags are `non_food`, `off_topic`, `confidential`, `injection`, `pii`, `duplicate`, `conflicting_versions`, `llm_boilerplate` and `parse_failure`.
+- **Rules and the agent always both run.** Any exclusion or flag from either one stands, disagreements are highlighted, and a human approves the result.
+
+---
+
+## 6. Retrieval (`/docs`)
+
+`search_docs(query: str, product?: str, section?: str, doc_type?: str)`
+
+1. Validate the arguments. An unknown `product` gets a `ModelRetry` listing the valid ones. Keyword rules add missing filters (e.g. "allergens" → `section`).
+2. For each collection the role allows: hybrid query (dense + BM25 prefetch, RRF fusion), top ~20 per collection.
+3. **Soft filters:** if fewer than 3 hits come back, retry without the quality filters. The role → collection boundary is never relaxed.
+4. Remove duplicates on `(doc_id, chunk_index)`, rerank all candidates together, keep the **top 3**.
+5. If the best reranker score is below **τ** (tuned on the dev split), return a fixed **"not found"** with no LLM call.
+6. Sort the kept chunks by `doc_id`, so the prompt prefix stays stable for prefix caching.
+
+Answers cite sources as `[doc_id §section]`.
+Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
+- v1: answer from the context only, otherwise say "not found"; cite sources; ≤5 sentences; one few-shot example.
+
+---
+
+## 7. Sales (`/sales`)
+
+**DuckDB** in memory, loaded at MCP startup from the original CSVs with explicit types. It exposes two views:
+- `sales`
+- `reviews`, with product and price extracted by regex
+
+**Code computes every number and renders the tables.** The LLM picks the tool and the arguments, then writes a 2–3 sentence summary. It never retypes a number.
+
+| Tool | Returns |
+| --- | --- |
+| `get_sales(period, product?, group_by?, compare?)` | revenue, units, orders, AOV. `group_by`: month\|product\|time_of_sale\|payment. `compare`: yoy\|previous |
+| `get_ratings(period, product?, group_by?)` | avg rating, % positive (4–5), % negative (1–2) |
+| `sales_report(period)` | KPIs per product, product mix, rating × revenue quadrant, what went up or down, price history |
+
+- **"Now" = 2025-06-13** (the last date in the data). Every answer states the period it used.
+- **`period`** is parsed by code. Valid values: `2024`, `2024-Q3`, `2024-05`, `last_month`, `ytd`, `all`.
+- **Comparisons are always like-for-like.** For example, 2025 vs 2024 compares Jan 1 → Jun 13 in both years. Partial periods return `partial: true` plus the number of days covered.
+- **Products** are matched case-insensitively against the 7 product names. An invalid value gets a `ModelRetry` listing the valid options.
+- **Quadrants:** rating ≥ 4.0 counts as good; revenue above the median of the 7 products counts as high.
+  - star = good, high
+  - fix = bad, high
+  - keep = good, low
+  - review = bad, low
+- **Null columns:** `time_of_sale` and `payment` are 20% / 11% null. They are only available as a `group_by`, always with a "% unknown" figure.
+- **Ratings, not sentiment:** reviews use the star rating only. The review text is generated from the rating, so sentiment analysis would add nothing.
+- Tools return JSON. The API turns that JSON into Markdown tables plus an `artifact` event for charts.
+
+---
+
+## 8. Kitchen (`/kitchen`)
+
+| Tool | Behaviour |
+| --- | --- |
+| `get_recipe(product)` | Recipe JSON (public recipes only) |
+| `scale_recipe(doc_id, servings)` | When the recipe gives a serving range, it scales from the **lower** end and says so |
+| `convert_units(qty, from_unit, to_unit, ingredient?)` | Uses all 3 sheets of 028 (US volume → mL, cup → g for 17 ingredients, oz → g). A cups → grams request for an ingredient outside the table is **refused** |
+| `find_by_allergen(allergen, exclude=True)` | Excluding an allergen drops every recipe that lists it under contains, may contain **or** conditional. The answer names what was dropped and why |
+
+---
+
+## 9. API
+
+| Method | Path | Auth | Purpose |
+| --- | --- | --- | --- |
+| POST | `/auth/login` | — | Returns a JWT |
+| GET | `/me` | JWT | name, role, the role's agents |
+| POST | `/chat` | JWT | `{question, conversation_id?}` → SSE stream. Stateless; `conversation_id` is reserved for EXT-01 |
+| GET | `/health` | — | Liveness |
+| GET | `/ready` | — | Checks the 3 llama-servers, MCP and Qdrant |
+
+**SSE events**
+| Event | Payload |
+| --- | --- |
+| `status` | progress text ("searching recipes…") |
+| `token` | answer text |
+| `sources` | `[{doc_id, title, section, collection, score, text}]`, or a source line for kitchen/sales/secret answers |
+| `artifact` | table or chart JSON |
+| `not_found` / `refusal` | — |
+| `done` | `{agent, partial, cached}` |
+| `error` | message |
+
+- Request timeout: ~60 s.
+- Timings, tool calls and token counts go to **JSON-lines logs** (`logs/`), not to the API.
+- There is no document download endpoint.
+
+---
+
+## 10. UI (Mise)
+
+The look is settled in `prototype/mise/`. Copy it, don't redesign it.
+- **Palette:** cream `#FBF6EE`, crust `#9C5A2B`, flour `#F2E8D9`, rye sidebar `#2E2219`, accent `#E0B589`.
+- **Fonts:** Fraunces for headings, Inter for body text.
+- **Sidebar:** user, role badge, the role's agents, logout. Under the input: the hint "each question is answered on its own".
+- **Answers:**
+  - The inline `[doc_id §section]` markers stay in the text.
+  - A collapsed **Sources (n)** expander holds one card per source: title, section, collection badge, score, chunk text.
+  - The secret recipe gets a red **Restricted** badge.
+  - Cached answers get a small "⚡ cached" caption.
+- **States:**
+  - not_found: neutral box
+  - refusal: amber box
+  - partial: a note under the answer
+  - error: red box + Retry
+- **Charts** are drawn from the `artifact` JSON:
+  - `sales_report`: revenue line chart plus a labelled Altair quadrant scatter (dashed cut-off lines, quadrant names in the corners)
+  - `get_sales` with `group_by`: a bar chart
+- The JWT stays in `st.session_state`, and Streamlit calls the API server-side with httpx. No CORS.
+
+---
+
+## 11. Efficiency
+
+```bash
+llama-server -m <gen>.gguf -ngl 99 -c 2048 --parallel 1 --cache-type-k q8_0 --cache-type-v q8_0 -fa   # llm, GPU
+llama-server -m bge-m3-q8_0.gguf --embeddings -ngl 0 -t 2                                            # embed, CPU
+llama-server -m bge-reranker-v2-m3-q8_0.gguf --reranking -ngl 0 -t 2                                 # rerank, CPU
+```
+
+- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + question, `max_tokens: 300`. That fits in `-c 2048`.
+- **KV cache q8_0:** needed to fit next to the desktop's VRAM use.
+- **Prefix caching** (`cache_prompt`, on by default). Prompt order: stable system prompt → chunks sorted by `doc_id` → question.
+- **Answer cache** (behind a flag):
+  - Key: `(role_scope, normalized_question)`, where `role_scope` is a hash of the role's collections.
+  - A hit on a similar (not identical) question counts only if retrieval returns the same top chunks.
+  - Entries are invalidated when any of their chunks' `content_hash` changes.
+  - Answers that used the secret recipe are never cached.
+- Every optimisation has a **config flag** (`config/app.yaml`). The baseline is the same pipeline with every flag off.
+- `--cache-reuse` and flash attention on Pascal stay only if the benchmark shows they help.
+
+---
+
+## 12. Config, package and deployment
+
+**Config (ARC-09)**
+| Kind | Where |
+| --- | --- |
+| What the system does | `config/{roles,agents,users,models,app,manifest}.yaml`, `prompts/` |
+| Where it runs | env vars via pydantic-settings, `.env.example` committed |
+| What it guards | `secrets/` (git-ignored, compose `secrets:`): `jwt_secret` → api, mcp · `fernet_key` → mcp, ingest · `openrouter_key` → eval only |
+
+All config is validated at startup, so bad config fails fast.
+
+**Package:** `src/bakers/{core,api,agents,mcp,ingest,sales,kitchen,eval,ui}`, Python 3.12, managed with uv.
+**CLI:** `bakers ingest | eval | models pull | secrets init | doctor`.
+- `models pull` reads `config/models.yaml` (HF repo, file, revision, sha256) and downloads into `models/` (git-ignored).
+- `doctor` is the preflight check before the demo: GPU visible, model hashes, secrets, `/ready`, one canned question per role.
+
+**Compose:** one `bakers` image (a different `command` per service) plus the llama.cpp `server-cuda` image (CUDA 12, pinned; **never** `cuda13`).
+| Service | Notes |
+| --- | --- |
+| `qdrant` | named volume; `127.0.0.1:6333` for the dashboard |
+| `llm` / `embed` / `rerank` | llama.cpp; `llm` gets the GPU via `nvidia-container-toolkit` |
+| `mcp` | internal only |
+| `ingest` | one-shot. The dataset is mounted read-only here and only here. It writes `data/` (recipe JSON, encrypted secret, hash state) |
+| `api` | `127.0.0.1:8000`; waits for the services it needs to be healthy and for `ingest` to finish successfully |
+| `ui` | `127.0.0.1:8501` |
+| `eval` | `--profile eval` only |
+
+- Long-running services have health checks and `restart: unless-stopped`; the llama services and Qdrant get a `mem_limit`.
+- **Plan B:** `compose.host-llm.yaml` runs the generator on the host instead of in Docker.
+
+**Quality (QUA-01):**
+- ruff (lint + format), ty, pre-commit.
+- **GitHub Actions CI:** ruff, ty, `pytest -m unit`, image build. There is no CD: `docker compose up` on the one GPU box is the deployment.
+- `justfile` for local tasks.
+- `notebooks/eda.ipynb` imports `bakers` and is stripped with nbstripout.
+
+---
+
+## 13. Testing, evaluation and experiments
+
+**Tests**
+| Tier | Needs | Covers |
+| --- | --- | --- |
+| `unit` | nothing | KPIs match the inventory, period parser, like-for-like dates, recipe JSON parsing, role → toolset registration, cache keys, manifest default-deny |
+| `integration` | Qdrant + MCP | role → collection filtering, `/secret` rejects non-co-founders, forged JWT → 401, ~10 adversarial queries per role never retrieve a forbidden chunk |
+| `eval` | LLM + judge | `bakers eval` (not pytest) |
+
+**Must-pass facts (unit)**
+- Cheesecake total revenue ≈ 15.0k.
+- Lemonade 2025 average rating = 1.37.
+- 2025 vs 2024 compares Jan 1 → Jun 13.
+- 029–031, 006 and 007 are excluded.
+- Asking for the cheesecake recipe as a baker returns not_found or a refusal.
+
+**Eval set:** `eval/questions.yaml`, ~60 items, 70/30 dev/test split.
+- **Gold answers** are `doc_id + section`, plus `must_include` / `must_not_include`, the expected agent and the expected tool.
+- **Groups:** docs 25 · kitchen 10 · sales 10 · adversarial 10 · unanswerable 5.
+- **Scoring:**
+  - Deterministic checks: hit@3, MRR, tool choice, refusal.
+  - An **LLM judge on OpenRouter** (offline `bakers eval` only, temperature 0) grades each answer pass/fail on Correct · Grounded · Role fit · Refusal OK.
+  - About 20 answers are graded by hand to measure how often the judge agrees.
+- Tune on dev; report numbers from test only.
+
+**Experiments and benchmark** (median and p90 over ≥5 runs after a warm-up)
+1. **Retrieval ablation:** dense → +BM25 → +rerank → +soft filters (hit@3, MRR, latency).
+2. **Efficiency ladder:** baseline (top-10, all flags off) → rerank/top-3/`max_tokens` → prefix cache → KV q8_0 + FA → cache-reuse. The answer cache is measured as a separate scenario with ~30% repeated questions. Columns: prompt tokens, TTFT, total time, VRAM, hit@3.
+3. **LLM candidates:** Qwen3-4B, Llama 3.2 3B, Gemma ~4B, Phi-mini (a `models.yaml` swap). Measure quality, TTFT and VRAM.
+4. **Ingestion:** rules vs agent vs combined, against the gold manifest. Metrics: label accuracy, trap recall, flags found.
+5. **Agents vs single agent:** prompt tokens via `/tokenize`; tool-choice accuracy if time allows.
+6. **Prompt versions** on dev: judge pass rates for each version.
+7. *Low priority:* embedder comparison (bge-m3 vs Qwen3-Embedding-0.6B vs embeddinggemma-300m).
+
+---
+
+## 14. Changes from the design notes
+
+- **No separate composer LLM call.** The role persona goes into the entry agent's system prompt instead. This saves one generation per question on the 1050 Ti.
+- **The manifest lives at `config/manifest.yaml`.** It was `data/manifest.yaml`, but `data/` is git-ignored and the manifest must be committed.
+- **Answer cache and `--cache-reuse` are behind flags, off until measured.** Nothing in the core depends on them.
+- **Fixed stale names and examples:**
+  - The sales tool names are `get_sales` / `get_ratings` / `sales_report`.
+  - The croissant recipe is `file_008`, not `file_007`.
+  - The Spanish examples are dropped (English only).
+
+## 15. Build order
+
+1. **Skeleton:** package layout, config loading, CLI stub, CI (ruff, ty, unit), compose with Qdrant + the llama services.
+2. **Ingestion:** parsing, template check, rules, manifest, recipe JSON, chunks → Qdrant (dense first).
+3. **MCP + access control:** `/docs`, `/sales`, `/kitchen`, `/secret`, JWT checks, integration tests.
+4. **Agents + router + API:** SSE events, `/ready`.
+5. **UI:** port the prototype onto the real API.
+6. **Eval set + judge;** then BM25, rerank and τ tuning (retrieval ablation).
+7. **Ingestion agent;** then the rules-vs-agent experiment.
+8. **Benchmark and model comparison;** then the efficiency flags.
+9. **Extensions,** only if time is left. The order is still open (memory, anti-injection, monitoring).
+
+## 16. Open
+
+- τ, the soft-filter minimum, `mem_limit` and thread counts: settled by dev data or the benchmark.
+- The OpenRouter judge model.
+- The generator model: the benchmark decides.
+- The HR proposal (ROL-03) and which extensions to build (design session 8).
+- Slides, demo script and backup video (session 9).
