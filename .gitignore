@@ -7,3 +7,9 @@ __pycache__/
 .ipynb_checkpoints/
 .env
 *.gguf
+secrets/
+data/
+models/
+logs/
+.ruff_cache/
+.pytest_cache/
