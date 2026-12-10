@@ -1,0 +1,61 @@
+import shutil
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from bakers.cli import app
+from bakers.core.config import ConfigError, Settings, load_config
+
+pytestmark = pytest.mark.unit
+REPO = Path(__file__).parent.parent
+runner = CliRunner()
+
+
+@pytest.fixture
+def config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A copy of the repo's config, used from the repo root (persona paths are repo-relative)."""
+    monkeypatch.chdir(REPO)
+    dst = tmp_path / "config"
+    shutil.copytree(REPO / "config", dst)
+    monkeypatch.setenv("BAKERS_CONFIG_DIR", str(dst))
+    return dst
+
+
+def test_committed_config_is_valid(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(REPO)
+    cfg = load_config(Settings(_env_file=None))
+    assert set(cfg.roles) == {"baker", "sales", "hr", "cofounder"}
+    assert [r for r, role in cfg.roles.items() if role.secret_access] == ["cofounder"]
+
+
+def test_default_agent_must_be_allowed(config_dir: Path) -> None:
+    roles = config_dir / "roles.yaml"
+    roles.write_text(roles.read_text().replace("default: sales,", "default: kitchen,"))
+    with pytest.raises(ConfigError, match="default agent 'kitchen'"):
+        load_config()
+
+
+def test_unknown_key_is_rejected(config_dir: Path) -> None:
+    (config_dir / "app.yaml").write_text("now: 2025-06-13\nmax_llm_requests: 5\ntypo: 1\n")
+    with pytest.raises(ConfigError, match="typo"):
+        load_config()
+
+
+def test_missing_persona_is_rejected(config_dir: Path) -> None:
+    roles = config_dir / "roles.yaml"
+    roles.write_text(roles.read_text().replace("persona/hr.md", "persona/nope.md"))
+    with pytest.raises(ConfigError, match=r"nope\.md"):
+        load_config()
+
+
+def test_cli_fails_fast_on_bad_config(config_dir: Path) -> None:
+    (config_dir / "roles.yaml").unlink()
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 2
+    assert "roles.yaml: file not found" in result.output
+
+
+def test_env_overrides_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BAKERS_QDRANT_URL", "http://qdrant:6333")
+    assert Settings(_env_file=None).qdrant_url == "http://qdrant:6333"

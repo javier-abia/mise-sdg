@@ -1,0 +1,102 @@
+"""Config loading: YAML says what the system does, env says where it runs.
+
+Everything is validated in `load_config`, which the CLI calls at startup,
+so a bad file fails before any work starts.
+"""
+
+from datetime import date
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class ConfigError(Exception):
+    """Config is missing or invalid. The message names the file and the field."""
+
+
+class Settings(BaseSettings):
+    """Where things run. Read from env vars prefixed `BAKERS_` and from `.env`."""
+
+    model_config = SettingsConfigDict(env_prefix="BAKERS_", env_file=".env", extra="ignore")
+
+    # Relative paths resolve against the working directory (the repo root).
+    config_dir: Path = Path("config")
+    secrets_dir: Path = Path("secrets")
+    data_dir: Path = Path("data")
+    models_dir: Path = Path("models")
+    logs_dir: Path = Path("logs")
+    dataset_dir: Path = Path("docs/SDG_DSPractice_TechnicalTest_GenAI")
+
+    qdrant_url: str = "http://localhost:6333"
+    llm_url: str = "http://localhost:8080"
+    embed_url: str = "http://localhost:8081"
+    rerank_url: str = "http://localhost:8082"
+    mcp_url: str = "http://localhost:9000"
+    api_url: str = "http://localhost:8000"
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Role(_Strict):
+    collections: list[str]
+    agents: list[str] = Field(min_length=1)
+    default: str
+    persona: Path
+    secret_access: bool = False
+
+    @model_validator(mode="after")
+    def _default_is_allowed(self) -> "Role":
+        if self.default not in self.agents:
+            raise ValueError(f"default agent {self.default!r} is not in agents {self.agents}")
+        return self
+
+
+class RolesFile(_Strict):
+    roles: dict[str, Role] = Field(min_length=1)
+
+
+class Flags(_Strict):
+    """Efficiency switches (§11). The baseline is every flag off."""
+
+    answer_cache: bool = False
+
+
+class AppFile(_Strict):
+    now: date
+    max_llm_requests: int = Field(gt=0)
+    flags: Flags = Flags()
+
+
+class Config(_Strict):
+    settings: Settings
+    roles: dict[str, Role]
+    app: AppFile
+
+
+def _read_yaml[T: BaseModel](path: Path, model: type[T]) -> T:
+    if not path.is_file():
+        raise ConfigError(f"{path}: file not found")
+    try:
+        raw = yaml.safe_load(path.read_text()) or {}
+    except yaml.YAMLError as e:
+        raise ConfigError(f"{path}: invalid YAML: {e}") from e
+    try:
+        return model.model_validate(raw)
+    except ValidationError as e:
+        raise ConfigError(f"{path}: {e}") from e
+
+
+def load_config(settings: Settings | None = None) -> Config:
+    settings = settings or Settings()
+    roles = _read_yaml(settings.config_dir / "roles.yaml", RolesFile).roles
+    app = _read_yaml(settings.config_dir / "app.yaml", AppFile)
+
+    for name, role in roles.items():
+        if not role.persona.is_file():
+            raise ConfigError(f"roles.yaml: role {name!r}: persona file {role.persona} not found")
+
+    return Config(settings=settings, roles=roles, app=app)
