@@ -1,0 +1,52 @@
+name: CI
+
+# Branch pushes run via their PR; docs-only changes skip CI.
+on:
+  push:
+    branches: [master]
+    paths-ignore: ["**.md", "docs/**", "prototype/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**", "prototype/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+      - name: ruff check
+        run: uv run ruff check --output-format=github .
+      - name: ruff format
+        run: uv run ruff format --check .
+      - name: ty
+        run: uv run ty check
+      - name: pytest -m unit
+        run: uv run pytest -m unit
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          load: true
+          tags: bakers:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: smoke test (shipped config loads)
+        run: >-
+          docker run --rm --entrypoint python bakers:ci
+          -c "from bakers.core.config import load_config; load_config()"

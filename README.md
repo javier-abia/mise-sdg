@@ -1,5 +1,7 @@
 # mise-sdg
 
+[![CI](https://github.com/javier-abia/mise-sdg/actions/workflows/ci.yml/badge.svg)](https://github.com/javier-abia/mise-sdg/actions/workflows/ci.yml)
+
 Role-aware "talk with your data" assistant for a bakery (SDG Group GenAI technical test).
 
 ## Data
