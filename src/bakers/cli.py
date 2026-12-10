@@ -5,6 +5,7 @@ from typing import Annotated, NoReturn
 import typer
 
 from bakers.core.config import Config, ConfigError, load_config
+from bakers.core.models import ChecksumError, pull_model
 from bakers.core.secrets import init_secrets
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -48,9 +49,17 @@ def doctor() -> None:
 
 
 @models_app.command("pull")
-def models_pull() -> None:
-    """Download the models listed in config/models.yaml."""
-    _todo(3)
+def models_pull(ctx: typer.Context) -> None:
+    """Download the models in config/models.yaml into models/ and check their sha256."""
+    cfg: Config = ctx.obj
+    for role, spec in cfg.models.items():
+        typer.echo(f"{role}: {spec.repo}/{spec.file} …")
+        try:
+            status = pull_model(role, spec, cfg.settings.models_dir)
+        except ChecksumError as e:
+            typer.secho(f"{role}: {e}", fg="red", err=True)
+            raise typer.Exit(1) from e
+        typer.echo(f"{role}: {status}")
 
 
 @secrets_app.command("init")

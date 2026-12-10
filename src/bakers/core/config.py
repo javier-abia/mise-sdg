@@ -6,6 +6,7 @@ so a bad file fails before any work starts.
 
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
@@ -71,10 +72,29 @@ class AppFile(_Strict):
     flags: Flags = Flags()
 
 
+ModelRole = Literal["llm", "embed", "rerank"]
+
+
+class ModelSpec(_Strict):
+    """One GGUF, pinned by revision and content hash."""
+
+    repo: str = Field(pattern=r"^[\w.-]+/[\w.-]+$")
+    revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    file: str = Field(pattern=r"^[\w.-]+\.gguf$")
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ModelsFile(_Strict):
+    """Keys are the compose services that load them: models/<key>.gguf."""
+
+    models: dict[ModelRole, ModelSpec] = Field(min_length=3)
+
+
 class Config(_Strict):
     settings: Settings
     roles: dict[str, Role]
     app: AppFile
+    models: dict[ModelRole, ModelSpec]
 
 
 def _read_yaml[T: BaseModel](path: Path, model: type[T]) -> T:
@@ -94,9 +114,10 @@ def load_config(settings: Settings | None = None) -> Config:
     settings = settings or Settings()
     roles = _read_yaml(settings.config_dir / "roles.yaml", RolesFile).roles
     app = _read_yaml(settings.config_dir / "app.yaml", AppFile)
+    models = _read_yaml(settings.config_dir / "models.yaml", ModelsFile).models
 
     for name, role in roles.items():
         if not role.persona.is_file():
             raise ConfigError(f"roles.yaml: role {name!r}: persona file {role.persona} not found")
 
-    return Config(settings=settings, roles=roles, app=app)
+    return Config(settings=settings, roles=roles, app=app, models=models)
