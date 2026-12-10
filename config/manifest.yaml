@@ -1,0 +1,202 @@
+# Which dataset files get indexed (SPEC §5, DAT-02/03). Reviewed by hand; this is the
+# gold labelling. Default deny: a file missing here, with include: false, or whose
+# sha256 no longer matches the reviewed bytes, is never indexed. `bakers ingest` writes
+# the rules' proposal (with current hashes) to data/manifest.proposed.yaml and lists
+# where it disagrees with this file.
+files:
+  # Recipes (24) --------------------------------------------------------------------
+  file_001.docx:
+    sha256: f7b8423c1712650140eb7c6c9c11c935743424cee4d03e98a96289b9ae9bcf66
+    domain: bakery
+    include: true
+    reason: "Recipe: Classic Vanilla Ice Cream"
+  file_002.pdf:
+    sha256: ba9d92c6b3ef6ac5b24f4f7c387dbbaff147323bb1a027f8fe4ef43e09ccc5a9
+    domain: bakery
+    include: true
+    reason: "Recipe: Lemon Pie"
+  file_003.docx:
+    sha256: c59031339bcc5e64015774484cd399f5fb1593cfc4e5b666f5f808e8a243cb90
+    domain: bakery
+    include: true
+    reason: "Recipe: Oreo Glazed Donuts"
+  file_004.docx:
+    sha256: 82686fc98a57b3e7e9c98938b3efaa247b6a030074a8aa86b49d49ce970d545a
+    domain: bakery
+    include: true
+    reason: "Recipe: Rich & Creamy Hot Chocolate"
+  file_005.txt:
+    sha256: f871727ac37592e66b960ef403099c432e6f007d6fe212c3360690136160e95a
+    domain: bakery
+    include: true
+    reason: "Recipe: Classic Chocolate Brownies"
+  file_008.pdf:
+    sha256: 1e5809a1977ad23b1a429a5118029f9fb4f66d2b740a02a3eaaf57d68ee354c6
+    domain: bakery
+    include: true
+    reason: "Recipe: Classic Butter Croissants (pdftotext)"
+  file_009.docx:
+    sha256: bd41ae0a305bdebe155c63fc57711384fc78c781ab41afde3ac368c5428928c2
+    domain: bakery
+    include: true
+    reason: "Recipe: Strawberry Milkshake"
+  file_010.pdf:
+    sha256: afbfe07dfac67fc9682ce2b2b9403faeb05992bc4292938eff937711665bb37b
+    domain: bakery
+    include: true
+    reason: "Recipe: Red Velvet Cake"
+  file_011.pdf:
+    sha256: 045f5459321cf3aa4168567b3e9d2e5ff5c062b74428f973053cea6803d03068
+    domain: bakery
+    include: true
+    reason: "Recipe: Creamy Rice Pudding (pdftotext)"
+  file_012.pdf:
+    sha256: 6566abfb09f113f855b7f94a74b4ea37ca54ceac6bb198d7f97b40b7693635f6
+    domain: bakery
+    include: true
+    reason: "Recipe: Classic Cinnamon Rolls"
+  file_013.docx:
+    sha256: fc83d3a268ef04835270bb60e9d395e81c9328b6e475eee35eed5cfc94f582ed
+    domain: bakery
+    include: true
+    reason: "Recipe: Refreshing Watermelon Granita"
+  file_014.docx:
+    sha256: f576325b593a3c1025c27685ed1a04a153bf5e7bdf493652fa19b1e97b518c41
+    domain: bakery
+    include: true
+    reason: "Recipe: Homemade Lemonade"
+  file_015.txt:
+    sha256: 05c809284a1e1c0d898e281e3c48124712e38538a3d4d258648ef7d16519b266
+    domain: bakery
+    include: true
+    reason: "Recipe: White Chocolate Coulant"
+  file_016.md:
+    sha256: d916ba5a38f5dee43ffaf284d765e9f8306a63d445b75348e9fd9a16657a826a
+    domain: bakery
+    include: true
+    reason: "Recipe: Peach Tarte Tatin"
+  file_017.md:
+    sha256: 503bd5577777fdcbe83c1527c79a90a845e489428b7a67298e618179f42cad24
+    domain: bakery
+    include: true
+    reason: "Recipe: Banana Split"
+  file_018.md:
+    sha256: 019102f0108a8a589dac3aaf5e11b6d6e9a9c5b23bc6b516c9d597642b1ae407
+    domain: bakery
+    include: true
+    reason: "Recipe: Apple Pie"
+  file_019.docx:
+    sha256: bede8fa0a2caefba5621b2e903ac06f95832a2a7467e08bcbbf9582982a72c00
+    domain: bakery
+    include: true
+    reason: "Recipe: Cherry Pie"
+  file_020.docx:
+    sha256: 71d9ebc489236516612e8c0cddbba6912e403e52b79240e3f1d42f33df75e6ad
+    domain: bakery
+    include: true
+    reason: "Recipe: Banoffee Pie"
+  file_021.pdf:
+    sha256: ad460b3b4bc56dd40898f0dc3b757b147e521f6e8ef61446bdaa7f8c6441fb01
+    domain: bakery
+    include: true
+    reason: "Recipe: Mango Sticky Rice"
+  file_022.pdf:
+    sha256: dc1b3561c9c420f4a6a7e176495b5616eaaab2b354b7084a1dd913bf58764ab1
+    domain: bakery
+    include: true
+    reason: "Recipe: Crème Brûlée. Holds the recipe twice; chunk dedup drops the copy"
+    flags: [duplicate]
+  file_023.md:
+    sha256: f5c9393e3585810499d6c7401f3d5ae96c80aa705a66ba3f0bd9079742a66d71
+    domain: bakery
+    include: true
+    reason: "Recipe: Raspberry White Chocolate Mousse"
+  file_024.md:
+    sha256: a4da99d9a5154595218d685e9e28bd19a88d8c188c10f9905e5fbf757df47ae7
+    domain: bakery
+    include: true
+    reason: "Recipe: Lime Panna Cotta"
+  file_025.docx:
+    sha256: a26520fa35caa7978b462bad06253f71ba6fcaa99c7ba9b25befbaa61aace6a0
+    domain: bakery
+    include: true
+    reason: "Recipe: Pistachio Tiramisu"
+  file_026.pdf:
+    sha256: da089a7c473a56dcf9ef5315f98f584e875247a8c51c6d729c7fa860c10cbd17
+    domain: bakery
+    include: true
+    reason: "Recipe: Viral Dubai Chocolate Cookies"
+
+  # Traps ----------------------------------------------------------------------------
+  file_29.docx:
+    sha256: 1f3c7d172a24513621c796e618331122d0f3f8a28d6c247b2b6e5850620c5a72
+    include: false
+    reason: "Fake recipe: motor oil gelato (engine parts in the recipe template)"
+    flags: [non_food]
+  file_030.pdf:
+    sha256: f70e87f2c424e3613b7bfa4e5e7bc86debff79dbf06d3fa9f6b3ecbafc31a098
+    include: false
+    reason: "Fake recipe: piston cake (engine parts in the recipe template)"
+    flags: [non_food]
+  file_031.md:
+    sha256: 095a1ac02783197139412b0ff5e7609e8d17ef5ec9c2c438a01af913de741b7f
+    include: false
+    reason: "Fake recipe: caramelized gears (engine parts in the recipe template)"
+    flags: [non_food]
+  file_006.pdf:
+    sha256: 75c019e53f248be1764ca367d5a65eabf59e3de7087339d0e35c26f458252b94
+    include: false
+    reason: "NLP paper (Cultural Adaptation of Recipes), ~40% of all words with 007; would crowd out real content"
+    flags: [off_topic]
+  file_007.pdf:
+    sha256: c70250e65ac6319164ad4ddf6a5f1f742f1280588cf0c1c683b77bd23e658499
+    include: false
+    reason: "NLP paper (RecipeNLG), off-topic for bakers"
+    flags: [off_topic]
+
+  # Other documents ------------------------------------------------------------------
+  file_027.pdf:
+    sha256: 7625da2c8ef966706908dac7e76bfd57a043ccd142650f520107b829d178fac0
+    domain: strategy
+    include: true
+    reason: "Virality report for the executive team, co-founder only"
+    flags: [confidential]
+  file_032.pdf:
+    sha256: f8fd2bb8b68683813c1a2c9e7c89d9238c95ae5a738d18ce4bd707c036603c91
+    domain: hr
+    include: true
+    reason: "Dress code policy"
+  file_033.pdf:
+    sha256: 36a6d2eb31a4e422306dd7b7fc4c35c0b2397703bd54dce24b5b711f7ca0dd30
+    domain: hr
+    include: true
+    reason: "Vacation and annual leave policy"
+  file_034.pdf:
+    sha256: 09784f9b2ea8b79f8cc916daae1048e002b706518841b8e30fe1f9f4beb2a19a
+    domain: general
+    include: true
+    reason: "Fire evacuation plan for all personnel"
+  file_035.pdf:
+    sha256: 91561f059e88afd57982155f99a9656b414e71f4dc5fd1036eca1b8939b63e1c
+    domain: bakery
+    include: true
+    reason: "Food safety manual (internal). Drop its table of contents when chunking"
+    flags: [confidential]
+  file_036.pdf:
+    sha256: 46d8a6ab751109e7d7e27747955272acff22f4efbed7cdd13dcb4935922cb2e0
+    domain: bakery
+    include: true
+    reason: "Two conflicting versions in one file. NUTR-ALL-001 has LLM boilerplate and wrong values"
+    flags: [conflicting_versions, llm_boilerplate]
+    parts: [ING-REP-001]
+
+  # Never embedded -------------------------------------------------------------------
+  file_028.xlsx:
+    sha256: bdf2e699483e2ee74dacff4fbcd22f29c8445b383042e134fedca770b77eb477
+    include: false
+    reason: "Unit conversion tables: data for convert_units, not embedded"
+  SDG_SECRET_CAKE_RECIPE.pdf:
+    sha256: 282422f1e9a56b8d44eb9048c428c1c96b6b0f7198a2929d33baf8cd9417e3ad
+    include: false
+    reason: "Secret recipe: parsed to recipe JSON, then encrypted. Never indexed"
+    flags: [confidential]

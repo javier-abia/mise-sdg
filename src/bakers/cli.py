@@ -7,7 +7,9 @@ import typer
 from bakers.core.config import Config, ConfigError, load_config
 from bakers.core.models import ChecksumError, pull_model
 from bakers.core.secrets import init_secrets
+from bakers.ingest.manifest import indexable, write_proposed
 from bakers.ingest.parse import discover, parse
+from bakers.ingest.rules import food_vocab, label
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 models_app = typer.Typer(no_args_is_help=True, help="Local GGUF models.")
@@ -33,12 +35,23 @@ def _todo(issue: int) -> NoReturn:
 
 @app.command()
 def ingest(ctx: typer.Context) -> None:
-    """Parse, label and index the dataset. For now: parse and template-check (#4)."""
+    """Parse, label and index the dataset. For now: parse, label, propose a manifest (#5)."""
     cfg: Config = ctx.obj
-    for path in discover(cfg.settings.dataset_dir / "Datasets"):
-        doc = parse(path)
+    docs = [parse(p) for p in discover(cfg.settings.dataset_dir / "Datasets")]
+    vocab = food_vocab(docs)
+    for doc in docs:
+        indexed = "index" if indexable(cfg.manifest, doc) is not None else "skip"
         color = "red" if doc.template == "fail" else None
-        typer.secho(f"{path.name:32} {doc.parser:10} template: {doc.template}", fg=color)
+        typer.secho(
+            f"{doc.path.name:28} {doc.parser:10} template: {doc.template:5} {indexed}", fg=color
+        )
+
+    out = cfg.settings.data_dir / "manifest.proposed.yaml"
+    diffs = write_proposed(out, {d.path.name: label(d, vocab) for d in docs}, cfg.manifest)
+    typer.echo(f"\nwrote {out}: {len(diffs)} disagreement(s) with config/manifest.yaml")
+    for name, lines in diffs.items():
+        for line in lines:
+            typer.secho(f"  {name}: {line}", fg="yellow")
 
 
 @app.command("eval")
