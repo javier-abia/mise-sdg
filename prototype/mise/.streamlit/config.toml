@@ -1,0 +1,36 @@
+# Mise — throwaway look prototype (session 6). Palette: cream / crust / rye.
+[server]
+headless = true
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "light"
+primaryColor = "#9C5A2B"             # crust brown
+backgroundColor = "#FBF6EE"          # cream
+secondaryBackgroundColor = "#F2E8D9" # flour sack
+textColor = "#2E2219"                # dark rye
+borderColor = "#E3D5C0"
+linkColor = "#9C5A2B"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap, sans-serif"
+headingFont = "Fraunces:https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&display=swap, serif"
+headingFontWeights = [700, 600, 600, 500, 500, 500]
+codeFont = "monospace"
+baseRadius = "0.6rem"
+showWidgetBorder = true
+dataframeHeaderBackgroundColor = "#F2E8D9"
+chartCategoricalColors = ["#9C5A2B", "#D9A441", "#6B7F3A", "#C0623F", "#7A5C99", "#4E7C8A", "#B08968", "#8C8C8C", "#E0B589", "#3F5E4B"]
+redColor = "#B33A2B"
+orangeColor = "#C9822B"
+greenColor = "#5E7A3A"
+
+[theme.sidebar]
+backgroundColor = "#2E2219"          # rye crust
+secondaryBackgroundColor = "#3D2E22"
+textColor = "#F5EBDD"
+primaryColor = "#E0B589"
+borderColor = "#4A3828"
