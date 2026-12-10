@@ -1,4 +1,4 @@
-# sdg-bakers
+# mise-sdg
 
 Role-aware "talk with your data" assistant for a bakery (SDG Group GenAI technical test).
 
