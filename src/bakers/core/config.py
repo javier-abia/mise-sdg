@@ -115,6 +115,8 @@ class ManifestEntry(_Strict):
     flags: list[Flag] = []
     # Index only these versions (`Document ID: X`) of a file that holds several.
     parts: list[str] | None = None
+    # The secret recipe: never indexed, parsed to recipe JSON and encrypted (ROL-04/07).
+    secret: bool = False
 
     @model_validator(mode="after")
     def _consistent(self) -> "ManifestEntry":
@@ -122,6 +124,8 @@ class ManifestEntry(_Strict):
             raise ValueError("an included file needs a domain")
         if not self.include and (self.domain or self.parts):
             raise ValueError("an excluded file has no domain or parts")
+        if self.secret and (self.include or "confidential" not in self.flags):
+            raise ValueError("a secret file is excluded and flagged confidential")
         return self
 
 

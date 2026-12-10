@@ -200,3 +200,4 @@ files:
     include: false
     reason: "Secret recipe: parsed to recipe JSON, then encrypted. Never indexed"
     flags: [confidential]
+    secret: true
