@@ -32,6 +32,10 @@ jobs:
         run: uv run ty check
       - name: pytest -m unit
         run: uv run pytest -m unit
+      - name: compose config
+        run: |
+          docker compose config -q
+          docker compose -f compose.yaml -f compose.host-llm.yaml config -q
 
   image:
     runs-on: ubuntu-latest

@@ -17,3 +17,16 @@ uv run pytest -m unit
 ```
 Config lives in `config/*.yaml` (what the system does) and env vars `BAKERS_*` (where it runs, see `.env.example`).
 It is validated on every `bakers` command, so bad config fails before any work starts.
+
+## Running the stack
+Needs Docker with `nvidia-container-toolkit` (the `llm` service gets the GPU).
+```bash
+uv run bakers models pull    # GGUFs from config/models.yaml into models/, sha256-checked
+docker compose up -d         # qdrant :6333, llm :8080 (GPU), embed :8081, rerank :8082, all on 127.0.0.1
+docker compose ps            # wait for (healthy)
+```
+Plan B, generator on the host instead of Docker: see `compose.host-llm.yaml`.
+
+Measured on the target box (GTX 1050 Ti, Qwen3-4B-Instruct-2507 Q4_K_M, `-c 2048`, KV q8_0, FA on):
+model 2376 MiB + KV 153 MiB + compute 79 MiB on the GPU; a full 2048-token request
+peaks at 3322 / 4096 MiB VRAM with the desktop running. ~290 t/s prompt, ~21 t/s generation.

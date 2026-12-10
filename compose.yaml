@@ -1,0 +1,70 @@
+# Base stack (SPEC §11, §12): Qdrant + the three llama.cpp servers.
+# Models come from `bakers models pull` (models/<service>.gguf). Ports are
+# published on 127.0.0.1 only, so the host-side `bakers` CLI and benchmarks
+# can reach them; nothing is exposed to the network.
+name: mise
+
+x-llama: &llama
+  restart: unless-stopped
+  volumes:
+    - ./models:/models:ro
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+    start_period: 120s   # model load
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.20.3
+    restart: unless-stopped
+    ports: ["127.0.0.1:6333:6333"]   # REST + dashboard
+    volumes:
+      - qdrant:/qdrant/storage
+    mem_limit: 1g
+    healthcheck:
+      # No curl in the image; bash's /dev/tcp is enough to hit /readyz.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  llm:
+    <<: *llama
+    # CUDA 12 build (Pascal sm_61). Never a cuda13 tag: CUDA 13 dropped Pascal.
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda12-v1.1.1
+    command: >-
+      -m /models/llm.gguf -ngl 99 -c 2048 --parallel 1
+      --cache-type-k q8_0 --cache-type-v q8_0 -fa on
+    volumes:
+      - ./models:/models:ro
+      - cuda-cache:/root/.nv   # PTX JIT cache; else the first request after a recreate takes ~17 s
+    ports: ["127.0.0.1:8080:8080"]
+    mem_limit: 4g   # mmap'd weights are counted while they are copied to VRAM
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  embed:
+    <<: *llama
+    image: ghcr.io/ggml-org/llama.cpp:server-v1.1.1
+    command: -m /models/embed.gguf --embeddings -ngl 0 -t 2
+    ports: ["127.0.0.1:8081:8080"]
+    mem_limit: 1536m
+
+  rerank:
+    <<: *llama
+    image: ghcr.io/ggml-org/llama.cpp:server-v1.1.1
+    command: -m /models/rerank.gguf --reranking -ngl 0 -t 2
+    ports: ["127.0.0.1:8082:8080"]
+    mem_limit: 1536m
+
+volumes:
+  qdrant:
+  cuda-cache:

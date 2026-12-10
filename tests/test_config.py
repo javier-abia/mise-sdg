@@ -59,3 +59,11 @@ def test_cli_fails_fast_on_bad_config(config_dir: Path) -> None:
 def test_env_overrides_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BAKERS_QDRANT_URL", "http://qdrant:6333")
     assert Settings(_env_file=None).qdrant_url == "http://qdrant:6333"
+
+
+def test_model_without_pinned_revision_is_rejected(config_dir: Path) -> None:
+    models = config_dir / "models.yaml"
+    text = models.read_text()
+    models.write_text(text.replace("a06e946bb6b655725eafa393f4a9745d460374c9", "main"))
+    with pytest.raises(ConfigError, match=r"models\.llm\.revision"):
+        load_config()
