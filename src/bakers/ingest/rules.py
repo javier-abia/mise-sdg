@@ -103,7 +103,7 @@ def label(doc: Parsed, vocab: set[str]) -> ManifestEntry:
         flags.append("confidential")
 
     def skip(reason: str, *more: Flag) -> ManifestEntry:
-        return ManifestEntry(include=False, reason=reason, flags=[*more, *flags])
+        return ManifestEntry(sha256=doc.sha256, include=False, reason=reason, flags=[*more, *flags])
 
     if "injection" in flags:
         return skip("Contains instructions aimed at the assistant")
@@ -124,7 +124,9 @@ def label(doc: Parsed, vocab: set[str]) -> ManifestEntry:
         title = doc.text.splitlines()[0].lstrip("# ")
         if sum(1 for ln in doc.text.splitlines() if _section(ln.lstrip("# "))) > len(SECTIONS):
             flags.append("duplicate")
-        return ManifestEntry(domain="bakery", include=True, reason=f"Recipe: {title}", flags=flags)
+        return ManifestEntry(
+            sha256=doc.sha256, domain="bakery", include=True, reason=f"Recipe: {title}", flags=flags
+        )
 
     headings = [ln.lstrip("#").strip().lower() for ln in doc.text.splitlines() if ln[:1] == "#"]
     if "abstract" in headings and len(_PAPER.findall(doc.text)) >= 5:
@@ -142,4 +144,6 @@ def label(doc: Parsed, vocab: set[str]) -> ManifestEntry:
     counts = {d: len(p.findall(doc.text)) for d, p in _DOMAIN_WORDS.items()}
     domain = max(counts, key=lambda d: (counts[d], d == "bakery"))
     reason = f"Keywords point to {domain}" + (f"; keep {', '.join(parts)} only" if parts else "")
-    return ManifestEntry(domain=domain, include=True, reason=reason, flags=flags, parts=parts)
+    return ManifestEntry(
+        sha256=doc.sha256, domain=domain, include=True, reason=reason, flags=flags, parts=parts
+    )

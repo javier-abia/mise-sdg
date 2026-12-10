@@ -107,6 +107,8 @@ Flag = Literal[
 class ManifestEntry(_Strict):
     """One dataset file (SPEC §5). Keyed by file name in `config/manifest.yaml`."""
 
+    # The reviewed bytes. A file swapped in under an approved name is denied.
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     domain: Domain | None = None
     include: bool
     reason: str

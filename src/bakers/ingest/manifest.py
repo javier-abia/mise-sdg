@@ -2,7 +2,7 @@
 
 `config/manifest.yaml` is the reviewed, committed artefact (schema in `core.config`).
 **Default deny:** `indexable` is the only way into the index. It returns nothing for a
-file that isn't in the manifest or has `include: false`.
+file that isn't in the manifest, has `include: false`, or whose bytes changed since review.
 """
 
 import re
@@ -19,14 +19,16 @@ Manifest = dict[str, ManifestEntry]
 def indexable(manifest: Manifest, doc: Parsed) -> str | None:
     """The text to index for `doc`, or None."""
     entry = manifest.get(doc.path.name)
-    if entry is None or not entry.include:
+    if entry is None or not entry.include or entry.sha256 != doc.sha256:
         return None
     if entry.parts is None:
         return doc.text
-    return "".join(t for doc_id, t in split_versions(doc.text) if doc_id in entry.parts) or None
+    text = "".join(t for doc_id, t in split_versions(doc.text) if doc_id in entry.parts)
+    # A split that kept chat boilerplate went wrong: fail closed.
+    return text if text and not LLM_BOILERPLATE.search(text) else None
 
 
-_DOC_ID = re.compile(r"^#*\s*Document ID:?\|?\s*([A-Z0-9][\w-]+)", re.IGNORECASE)
+_DOC_ID = re.compile(r"^[#*\s]*Document ID:?\**:?\s*([A-Z0-9][\w-]+)", re.IGNORECASE)
 # Chat-assistant text pasted in with the content ("Of course. Here is a detailed report").
 LLM_BOILERPLATE = re.compile(
     r"^(of course|certainly|sure)\b[.!,]|\bas an ai\b|\bi hope this helps\b|\blet me know if\b",
@@ -71,6 +73,8 @@ def disagreements(proposed: ManifestEntry, current: ManifestEntry | None) -> lis
     if current is None:
         return ["not in config/manifest.yaml, so never indexed"]
     out = []
+    if proposed.sha256 != current.sha256:
+        return ["sha256: file changed since review, so never indexed"]
     for field in ("include", "domain", "parts"):
         p, c = getattr(proposed, field), getattr(current, field)
         if p != c:

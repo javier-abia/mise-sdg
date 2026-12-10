@@ -5,6 +5,7 @@ heading is `## Heading`, list items are `- item` or `1. item`. Recipes are then 
 against the 7-section template; PDFs that fail are re-parsed with `pdftotext`.
 """
 
+import hashlib
 import re
 import subprocess
 from dataclasses import dataclass
@@ -38,6 +39,7 @@ class Parsed:
     text: str
     parser: Parser
     template: Template
+    sha256: str  # of the source file's bytes; the manifest pins it
 
     @property
     def doc_id(self) -> str:
@@ -65,7 +67,8 @@ def parse(path: Path) -> Parsed:
 
 
 def _parsed(path: Path, text: str, parser: Parser) -> Parsed:
-    return Parsed(path=path, text=text, parser=parser, template=check_template(text))
+    sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+    return Parsed(path=path, text=text, parser=parser, template=check_template(text), sha256=sha256)
 
 
 def _pdftotext(path: Path) -> str:
