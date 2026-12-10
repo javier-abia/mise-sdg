@@ -90,11 +90,49 @@ class ModelsFile(_Strict):
     models: dict[ModelRole, ModelSpec] = Field(min_length=3)
 
 
+Domain = Literal["bakery", "hr", "general", "strategy"]
+Flag = Literal[
+    "non_food",
+    "off_topic",
+    "confidential",
+    "injection",
+    "pii",
+    "duplicate",
+    "conflicting_versions",
+    "llm_boilerplate",
+    "parse_failure",
+]
+
+
+class ManifestEntry(_Strict):
+    """One dataset file (SPEC §5). Keyed by file name in `config/manifest.yaml`."""
+
+    domain: Domain | None = None
+    include: bool
+    reason: str
+    flags: list[Flag] = []
+    # Index only these versions (`Document ID: X`) of a file that holds several.
+    parts: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "ManifestEntry":
+        if self.include and self.domain is None:
+            raise ValueError("an included file needs a domain")
+        if not self.include and (self.domain or self.parts):
+            raise ValueError("an excluded file has no domain or parts")
+        return self
+
+
+class ManifestFile(_Strict):
+    files: dict[str, ManifestEntry]
+
+
 class Config(_Strict):
     settings: Settings
     roles: dict[str, Role]
     app: AppFile
     models: dict[ModelRole, ModelSpec]
+    manifest: dict[str, ManifestEntry]
 
 
 def _read_yaml[T: BaseModel](path: Path, model: type[T]) -> T:
@@ -115,9 +153,10 @@ def load_config(settings: Settings | None = None) -> Config:
     roles = _read_yaml(settings.config_dir / "roles.yaml", RolesFile).roles
     app = _read_yaml(settings.config_dir / "app.yaml", AppFile)
     models = _read_yaml(settings.config_dir / "models.yaml", ModelsFile).models
+    manifest = _read_yaml(settings.config_dir / "manifest.yaml", ManifestFile).files
 
     for name, role in roles.items():
         if not role.persona.is_file():
             raise ConfigError(f"roles.yaml: role {name!r}: persona file {role.persona} not found")
 
-    return Config(settings=settings, roles=roles, app=app, models=models)
+    return Config(settings=settings, roles=roles, app=app, models=models, manifest=manifest)

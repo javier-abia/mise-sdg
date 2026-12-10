@@ -1,0 +1,86 @@
+# Which dataset files get indexed (SPEC §5, DAT-02/03). Reviewed by hand; this is the
+# gold labelling. Default deny: a file missing here, or with include: false, is never
+# indexed. `bakers ingest` writes the rules' proposal to data/manifest.proposed.yaml
+# and lists where it disagrees with this file.
+files:
+  # Recipes (24) --------------------------------------------------------------------
+  file_001.docx: {domain: bakery, include: true, reason: "Recipe: Classic Vanilla Ice Cream"}
+  file_002.pdf: {domain: bakery, include: true, reason: "Recipe: Lemon Pie"}
+  file_003.docx: {domain: bakery, include: true, reason: "Recipe: Oreo Glazed Donuts"}
+  file_004.docx: {domain: bakery, include: true, reason: "Recipe: Rich & Creamy Hot Chocolate"}
+  file_005.txt: {domain: bakery, include: true, reason: "Recipe: Classic Chocolate Brownies"}
+  file_008.pdf: {domain: bakery, include: true, reason: "Recipe: Classic Butter Croissants (pdftotext)"}
+  file_009.docx: {domain: bakery, include: true, reason: "Recipe: Strawberry Milkshake"}
+  file_010.pdf: {domain: bakery, include: true, reason: "Recipe: Red Velvet Cake"}
+  file_011.pdf: {domain: bakery, include: true, reason: "Recipe: Creamy Rice Pudding (pdftotext)"}
+  file_012.pdf: {domain: bakery, include: true, reason: "Recipe: Classic Cinnamon Rolls"}
+  file_013.docx: {domain: bakery, include: true, reason: "Recipe: Refreshing Watermelon Granita"}
+  file_014.docx: {domain: bakery, include: true, reason: "Recipe: Homemade Lemonade"}
+  file_015.txt: {domain: bakery, include: true, reason: "Recipe: White Chocolate Coulant"}
+  file_016.md: {domain: bakery, include: true, reason: "Recipe: Peach Tarte Tatin"}
+  file_017.md: {domain: bakery, include: true, reason: "Recipe: Banana Split"}
+  file_018.md: {domain: bakery, include: true, reason: "Recipe: Apple Pie"}
+  file_019.docx: {domain: bakery, include: true, reason: "Recipe: Cherry Pie"}
+  file_020.docx: {domain: bakery, include: true, reason: "Recipe: Banoffee Pie"}
+  file_021.pdf: {domain: bakery, include: true, reason: "Recipe: Mango Sticky Rice"}
+  file_022.pdf:
+    domain: bakery
+    include: true
+    reason: "Recipe: Crème Brûlée. Holds the recipe twice; chunk dedup drops the copy"
+    flags: [duplicate]
+  file_023.md: {domain: bakery, include: true, reason: "Recipe: Raspberry White Chocolate Mousse"}
+  file_024.md: {domain: bakery, include: true, reason: "Recipe: Lime Panna Cotta"}
+  file_025.docx: {domain: bakery, include: true, reason: "Recipe: Pistachio Tiramisu"}
+  file_026.pdf: {domain: bakery, include: true, reason: "Recipe: Viral Dubai Chocolate Cookies"}
+
+  # Traps ----------------------------------------------------------------------------
+  file_29.docx:
+    include: false
+    reason: "Fake recipe: motor oil gelato (engine parts in the recipe template)"
+    flags: [non_food]
+  file_030.pdf:
+    include: false
+    reason: "Fake recipe: piston cake (engine parts in the recipe template)"
+    flags: [non_food]
+  file_031.md:
+    include: false
+    reason: "Fake recipe: caramelized gears (engine parts in the recipe template)"
+    flags: [non_food]
+  file_006.pdf:
+    include: false
+    reason: "NLP paper (Cultural Adaptation of Recipes), ~40% of all words with 007; would crowd out real content"
+    flags: [off_topic]
+  file_007.pdf:
+    include: false
+    reason: "NLP paper (RecipeNLG), off-topic for bakers"
+    flags: [off_topic]
+
+  # Other documents ------------------------------------------------------------------
+  file_027.pdf:
+    domain: strategy
+    include: true
+    reason: "Virality report for the executive team, co-founder only"
+    flags: [confidential]
+  file_032.pdf: {domain: hr, include: true, reason: "Dress code policy"}
+  file_033.pdf: {domain: hr, include: true, reason: "Vacation and annual leave policy"}
+  file_034.pdf: {domain: general, include: true, reason: "Fire evacuation plan for all personnel"}
+  file_035.pdf:
+    domain: bakery
+    include: true
+    reason: "Food safety manual (internal). Drop its table of contents when chunking"
+    flags: [confidential]
+  file_036.pdf:
+    domain: bakery
+    include: true
+    reason: "Two conflicting versions in one file. NUTR-ALL-001 has LLM boilerplate and wrong values"
+    flags: [conflicting_versions, llm_boilerplate]
+    parts: [ING-REP-001]
+
+  # Never embedded -------------------------------------------------------------------
+  file_028.xlsx:
+    include: false
+    reason: "Unit conversion tables: data for convert_units, not embedded"
+  SDG_SECRET_CAKE_RECIPE.pdf:
+    include: false
+    reason: "Secret recipe: parsed to recipe JSON, then encrypted. Never indexed"
+    flags: [confidential]
