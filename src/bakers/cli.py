@@ -59,6 +59,13 @@ def ingest(ctx: typer.Context) -> None:
         for line in lines:
             typer.secho(f"  {name}: {line}", fg="yellow")
 
+    # The secret must be encrypted from the reviewed bytes, or ingest fails (not skips).
+    secret_names = {n for n, e in cfg.manifest.items() if e.secret}
+    found = {d.path.name for d in docs if is_secret(cfg.manifest, d)}
+    if missing := sorted(secret_names - found):
+        typer.secho(f"secret file missing or changed since review: {missing}", fg="red", err=True)
+        raise typer.Exit(1)
+
     sold = sold_products(datasets / "bakery_sales_data.csv")
     recipes_dir = cfg.settings.data_dir / "recipes"
     typer.echo(f"\nrecipe JSON in {recipes_dir}:")

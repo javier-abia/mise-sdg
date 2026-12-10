@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -130,7 +131,7 @@ def test_conditional_and_may_contain_allergens() -> None:
         ]
     )
     assert allergens.contains == ["gluten", "milk"]
-    assert allergens.may_contain == ["nuts", "soya"]
+    assert allergens.may_contain == ["soya", "nuts"]
     assert allergens.conditional == [
         Conditional(allergen="nuts", if_="using almond extract"),
         Conditional(allergen="eggs", if_="using the egg wash"),
@@ -149,6 +150,33 @@ def test_unreadable_lines_go_to_review_not_guessed() -> None:
     recipe = build("x", text)
     assert recipe.servings is None
     assert recipe.review == ["servings: Serves 1 workshop shift"]
+
+
+def test_allergen_lines_are_never_merged() -> None:
+    text = LEMON_PIE.replace(
+        "- Contains: **Wheat (Gluten)**, **Eggs**, **Milk** (from butter).",
+        "May contain: nuts.\nContains: Milk, Eggs.",
+    )
+    a = build("x", text).allergens
+    assert (a.contains, a.may_contain) == (["milk", "eggs"], ["nuts"])
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "This recipe is free from nuts but contains milk.",
+        "Made in a kitchen that handles milk.",
+    ],
+)
+def test_allergen_sentence_it_cannot_place_goes_to_review(line: str) -> None:
+    _, review = parse_allergens([line])
+    assert review
+
+
+def test_every_listed_allergen_is_kept() -> None:
+    allergens, _ = parse_allergens(["Contains: Milk & Shellfish", "May contain: Soya, Shellfish"])
+    assert "crustaceans" in allergens.contains and "milk" in allergens.contains
+    assert "soya" in allergens.may_contain
 
 
 def test_free_from_line_is_no_allergen() -> None:
@@ -246,11 +274,37 @@ def test_ingest_writes_public_json_and_only_ciphertext_for_the_secret(
     assert len(public) == 24 and "SDG_SECRET_CAKE_RECIPE" not in public
     assert not {"file_29", "file_030", "file_031"} & set(public)
     key = (tmp_path / "secrets" / "fernet_key").read_bytes()
+    f = Fernet(key)
     secret = Recipe.model_validate_json(
-        Fernet(key).decrypt((tmp_path / "data" / "secret" / "recipe.json.fernet").read_bytes())
+        f.decrypt((tmp_path / "data" / "secret" / "recipe.json.fernet").read_bytes())
     )
     assert secret.sold_product == "Cheesecake"
-    # Nothing from the secret in plaintext: not on disk, not in the output.
-    for p in (tmp_path / "data").rglob("*"):
-        assert not p.is_file() or b"miso" not in p.read_bytes().lower()
-    assert "miso" not in result.output.lower() and "Gamon" not in result.output
+    text = f.decrypt((tmp_path / "data" / "secret" / "recipe.md.fernet").read_bytes()).decode()
+    assert secret.steps[0] in text
+    # Nothing unique to the secret (title, steps) in plaintext, on disk or in the output.
+    # Taken from the decrypted copy, so the repo holds no fragment of the recipe.
+    lines = [secret.product, *secret.steps]
+    files = [
+        p.read_text() for p in (tmp_path / "data").rglob("*") if p.suffix in {".json", ".yaml"}
+    ]
+    leaks = [ln for ln in lines if any(ln in blob for blob in [*files, result.output])]
+    assert len(lines) > 10 and leaks == []
+
+
+@needs_dataset
+def test_ingest_fails_when_the_secret_file_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(REPO)
+    data = tmp_path / "ds" / "Datasets"
+    shutil.copytree(DATASET, data)
+    with (data / "SDG_SECRET_CAKE_RECIPE.pdf").open("ab") as fh:
+        fh.write(b"\n")
+    monkeypatch.setenv("BAKERS_DATASET_DIR", str(tmp_path / "ds"))
+    monkeypatch.setenv("BAKERS_SECRETS_DIR", str(tmp_path / "secrets"))
+    monkeypatch.setenv("BAKERS_DATA_DIR", str(tmp_path / "data"))
+    assert CliRunner().invoke(app, ["secrets", "init"]).exit_code == 0
+    result = CliRunner().invoke(app, ["ingest"])
+    assert result.exit_code == 1
+    assert "secret file missing or changed" in result.output
+    assert not (tmp_path / "data" / "secret").exists()

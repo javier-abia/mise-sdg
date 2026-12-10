@@ -104,6 +104,7 @@ def sections(markdown: str) -> tuple[str, dict[str, list[tuple[str | None, str]]
     title, out = "", {}
     current: list[tuple[str | None, str]] | None = None
     group: str | None = None
+    sec = ""
     for line in markdown.splitlines():
         text = line.strip()
         if not text:
@@ -114,7 +115,7 @@ def sections(markdown: str) -> tuple[str, dict[str, list[tuple[str | None, str]]
         heading = line[3:] if line.startswith("## ") else None
         if heading is not None and (s := _section(heading)):
             current = None if s in out else out.setdefault(s, [])
-            group = None
+            group, sec = None, s
         elif current is None:
             continue
         elif heading is not None or re.fullmatch(r"\*[^*]+\*:?", text):
@@ -123,7 +124,7 @@ def sections(markdown: str) -> tuple[str, dict[str, list[tuple[str | None, str]]
             current.append((group, _clean(m[1])))
         elif _NOTE.match(text):
             continue
-        elif current:  # a wrapped line continues the item above
+        elif current and sec != "Allergen information":  # a wrapped line continues the item
             g, item = current[-1]
             current[-1] = (g, f"{item} {_clean(text)}")
         else:
@@ -251,7 +252,7 @@ def parse_nutrient(line: str) -> tuple[str, Range] | None:
 
 _ALLERGEN_WORDS: dict[Allergen, str] = {
     "gluten": r"gluten|wheat|barley|rye",
-    "crustaceans": r"crustaceans?|shrimps?|prawns?|crabs?|lobsters?",
+    "crustaceans": r"crustaceans?|shellfish|shrimps?|prawns?|crabs?|lobsters?",
     "eggs": r"eggs?",
     "fish": r"fish",
     "peanuts": r"peanuts?",
@@ -263,7 +264,7 @@ _ALLERGEN_WORDS: dict[Allergen, str] = {
     "sesame": r"sesame",
     "sulphites": r"sulphites?|sulfites?",
     "lupin": r"lupin",
-    "molluscs": r"molluscs?",
+    "molluscs": r"molluscs?|shellfish|mussels?|oysters?|clams?|squid|octopus",
 }
 _ALLERGEN_RE = {a: re.compile(rf"\b(?:{p})\b", re.I) for a, p in _ALLERGEN_WORDS.items()}
 _CONDITION = re.compile(
@@ -271,9 +272,10 @@ _CONDITION = re.compile(
     r"(?:also |may )*contains?\b:?(?P<what>.*)$",
     re.I,
 )
-_CONTAINS = re.compile(r"^contains\s*:(.*)$", re.I)
+_CONTAINS = re.compile(r"^contains\s*:?(.*)$", re.I)
 _MAY = re.compile(r"may contain|cross-contamination|traces", re.I)
 _FREE = re.compile(r"\bfree from\b", re.I)
+_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
 
 
 def allergens_in(text: str) -> list[Allergen]:
@@ -281,41 +283,53 @@ def allergens_in(text: str) -> list[Allergen]:
 
 
 def _split_items(text: str) -> list[str]:
-    """'Wheat (Gluten), Milk, and Eggs.' → items, ignoring commas inside parentheses."""
-    text = _PARENS.sub(lambda m: m[0].replace(",", ";"), text.rstrip(". "))
-    return [i for i in re.split(r",\s*(?:and\s+)?|\s+and\s+", text) if i.strip()]
+    """'Wheat (Gluten), Milk & Eggs.' → items, ignoring separators inside parentheses."""
+    text = _PARENS.sub(lambda m: re.sub(r"[,/&]", ";", m[0]), text.rstrip(". "))
+    return [i for i in re.split(r",\s*(?:and\s+)?|\s+and\s+|\s*[&/]\s*", text) if i.strip()]
 
 
 def parse_allergens(lines: Iterable[str]) -> tuple[Allergens, list[str]]:
-    """Each line is one of: `Contains: …`, a condition (`If using X, it contains: …`),
-    a may-contain warning, or `free from …`. Anything else goes to review."""
+    """One sentence at a time: `Contains: …`, a condition (`If using X, it contains: …`),
+    a may-contain warning, `free from …`, or advice with no allergen in it.
+
+    Fail-safe: a listed item that isn't EU-14, a sentence it can't place, and any allergen
+    named in the section but not placed in a list all go to review. Nothing is dropped
+    silently, because a missing allergen is a safety bug."""
     contains: list[Allergen] = []
     may: list[Allergen] = []
     cond: list[Conditional] = []
     review: list[str] = []
-    for line in lines:
-        if m := _CONDITION.match(line):
-            found = allergens_in(m["what"])
-            when = m["if"] or f"using the {m['opt']}"
-            cond += [Conditional(allergen=a, if_=when) for a in found]
-        elif m := _CONTAINS.match(line):
-            # Every item must name an EU-14 allergen, or a human looks at it.
-            for item in _split_items(m[1]):
-                if hit := allergens_in(item):
-                    contains += hit
-                else:
-                    review.append(f"allergen not in EU-14: {item.strip()}")
-            continue
-        elif _MAY.search(line):
-            found = allergens_in(line)
-            may += found
-        elif _FREE.search(line):
-            continue
-        else:
-            found = []
-        if not found:
-            review.append(f"allergens: {line}")
+    mentioned: list[Allergen] = []
 
+    def listed(what: str) -> list[Allergen]:
+        out: list[Allergen] = []
+        for item in _split_items(what):
+            if hit := allergens_in(item):
+                out += hit
+            else:
+                review.append(f"allergen not in EU-14: {item.strip()}")
+        return out
+
+    for line in lines:
+        for sentence in _SENTENCE.split(line):
+            if _FREE.search(sentence):
+                if re.search(r"\bcontain|\bbut\b", sentence, re.I):
+                    review.append(f"allergens: {sentence}")
+                continue
+            mentioned += allergens_in(sentence)
+            if m := _CONDITION.match(sentence):
+                when = m["if"] or f"using the {m['opt']}"
+                cond += [Conditional(allergen=a, if_=when) for a in listed(m["what"])]
+            elif _MAY.search(sentence):
+                may += allergens_in(sentence)
+            elif m := _CONTAINS.match(sentence):
+                contains += listed(m[1])
+            elif allergens_in(sentence) or re.search(r"\bcontain", sentence, re.I):
+                review.append(f"allergens: {sentence}")
+
+    placed = {*contains, *may, *(c.allergen for c in cond)}
+    if missed := [a for a in dict.fromkeys(mentioned) if a not in placed]:
+        review.append(f"allergens named but not placed: {', '.join(missed)}")
     contains = list(dict.fromkeys(contains))
     allergens = Allergens(
         contains=contains,
