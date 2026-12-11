@@ -267,7 +267,7 @@ def test_ingest_writes_public_json_and_only_ciphertext_for_the_secret(
     monkeypatch.setenv("BAKERS_SECRETS_DIR", str(tmp_path / "secrets"))
     monkeypatch.setenv("BAKERS_DATA_DIR", str(tmp_path / "data"))
     assert CliRunner().invoke(app, ["secrets", "init"]).exit_code == 0
-    result = CliRunner().invoke(app, ["ingest"])
+    result = CliRunner().invoke(app, ["ingest", "--no-index"])
     assert result.exit_code == 0, result.output
 
     public = sorted(p.stem for p in (tmp_path / "data" / "recipes").glob("*.json"))
@@ -304,7 +304,7 @@ def test_ingest_fails_when_the_secret_file_changed(
     monkeypatch.setenv("BAKERS_SECRETS_DIR", str(tmp_path / "secrets"))
     monkeypatch.setenv("BAKERS_DATA_DIR", str(tmp_path / "data"))
     assert CliRunner().invoke(app, ["secrets", "init"]).exit_code == 0
-    result = CliRunner().invoke(app, ["ingest"])
+    result = CliRunner().invoke(app, ["ingest", "--no-index"])
     assert result.exit_code == 1
     assert "secret file missing or changed" in result.output
     assert not (tmp_path / "data" / "secret").exists()

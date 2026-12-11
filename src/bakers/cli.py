@@ -3,10 +3,13 @@
 from typing import Annotated, NoReturn
 
 import typer
+from qdrant_client import QdrantClient
 
-from bakers.core.config import Config, ConfigError, load_config
+from bakers.core.config import Config, ConfigError, Domain, load_config
 from bakers.core.models import ChecksumError, pull_model
 from bakers.core.secrets import init_secrets
+from bakers.ingest.chunk import Chunk, dedupe, doc_chunks, recipe_chunks
+from bakers.ingest.index import Embedder, sync
 from bakers.ingest.manifest import indexable, is_secret, write_proposed
 from bakers.ingest.parse import discover, parse
 from bakers.ingest.recipe import build, sold_products, write_public, write_secret
@@ -35,8 +38,11 @@ def _todo(issue: int) -> NoReturn:
 
 
 @app.command()
-def ingest(ctx: typer.Context) -> None:
-    """Parse, label and index the dataset. For now: label, propose a manifest, recipe JSON."""
+def ingest(
+    ctx: typer.Context,
+    index: Annotated[bool, typer.Option(help="Chunk and index into Qdrant.")] = True,
+) -> None:
+    """Parse, label, write recipe JSON, then chunk and index into Qdrant."""
     cfg: Config = ctx.obj
     datasets = cfg.settings.dataset_dir / "Datasets"
     key_file = cfg.settings.secrets_dir / "fernet_key"
@@ -68,6 +74,7 @@ def ingest(ctx: typer.Context) -> None:
 
     sold = sold_products(datasets / "bakery_sales_data.csv")
     recipes_dir = cfg.settings.data_dir / "recipes"
+    files: dict[str, tuple[Domain, list[Chunk]]] = {}
     typer.echo(f"\nrecipe JSON in {recipes_dir}:")
     for doc in docs:
         if is_secret(cfg.manifest, doc):
@@ -79,14 +86,42 @@ def ingest(ctx: typer.Context) -> None:
             typer.echo(f"  {doc.path.name}: encrypted → {names}, {len(recipe.review)} to review")
             continue
         text = indexable(cfg.manifest, doc)
-        if text is None or doc.template != "pass":
+        entry = cfg.manifest.get(doc.path.name)
+        if text is None or entry is None or entry.domain is None or entry.doc_type is None:
+            continue
+        if entry.doc_type != "recipe":
+            chunks = doc_chunks(doc.doc_id, doc.path.name, entry.domain, entry.doc_type, text)
+            files[doc.path.name] = (entry.domain, dedupe(chunks))
+            continue
+        if doc.template != "pass":
             continue
         recipe = build(doc.doc_id, text, sold)
+        chunks = recipe_chunks(doc.path.name, entry.domain, text, recipe)
+        files[doc.path.name] = (entry.domain, dedupe(chunks))
         write_public(recipes_dir, recipe)
         sold_note = f" (sold as {recipe.sold_product})" if recipe.sold_product else ""
         typer.echo(f"  {doc.doc_id}: {recipe.product}{sold_note}")
         for line in recipe.review:
             typer.secho(f"    review: {line}", fg="yellow")
+
+    if index:
+        _index(cfg, files)
+
+
+def _index(cfg: Config, files: dict[str, tuple[Domain, list[Chunk]]]) -> None:
+    qdrant = QdrantClient(url=cfg.settings.qdrant_url)
+    state = cfg.settings.data_dir / "index_state.json"
+    report = sync(qdrant, Embedder(cfg.settings.embed_url), files, state)
+    typer.echo(f"\nqdrant {cfg.settings.qdrant_url}:")
+    for source, n in report.indexed.items():
+        typer.echo(f"  {source}: {n} chunks → {files[source][0]}")
+    for source in report.removed:
+        typer.secho(f"  {source}: removed (no longer approved)", fg="yellow")
+    total = sum(len(c) for _, c in files.values())
+    typer.echo(
+        f"indexed {len(report.indexed)}, unchanged {len(report.skipped)}, "
+        f"removed {len(report.removed)} ({total} chunks in {len(files)} files)"
+    )
 
 
 @app.command("eval")
