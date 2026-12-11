@@ -6,8 +6,8 @@ Two views, typed explicitly so a malformed CSV fails at startup, not mid-answer:
   generated from a template, so a regex over the 7 product names finds exactly one;
   reviews with no text have no product and only count in unfiltered totals.
 
-Every tool returns JSON with the period it used. `artifact` describes a chart over rows
-already in the result, so the API can draw it without the LLM retyping numbers.
+Every tool returns JSON with the period it used. `artifact` is a list of charts over rows
+already in the result, so the API can draw them without the LLM retyping numbers.
 """
 
 import statistics
@@ -100,9 +100,12 @@ class SalesDB:
         return resolve_product(name, self.products) if name else None
 
     def _rows(self, sql: str, params: list[Any]) -> list[dict[str, Any]]:
-        rel = self.con.execute(sql, params)
-        cols = [d[0] for d in rel.description]
-        return [dict(zip(cols, r, strict=True)) for r in rel.fetchall()]
+        # FastMCP runs sync tools in a thread pool; a connection is not safe across
+        # threads, so each query gets its own cursor over the shared in-memory database.
+        with self.con.cursor() as cur:
+            cur.execute(sql, params)
+            cols = [d[0] for d in cur.description or []]
+            return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
 
     def _sales(
         self, p: Period, product: str | None, group: str | None
@@ -154,11 +157,6 @@ class SalesDB:
         compare: Compare | None = None,
     ) -> dict[str, Any]:
         p, prod = self.period(period), self.product(product)
-        other = None
-        if compare:
-            pair = comparison(p, compare, self.first)
-            if pair:
-                p, other = pair
         totals, rows = self._sales(p, prod, group_by)
         out: dict[str, Any] = {"period": p.as_dict(), "product": prod, "totals": totals}
         if group_by:
@@ -166,36 +164,40 @@ class SalesDB:
             if group_by in _NULLABLE:
                 unknown = sum(r["orders"] for r in rows if r["key"] == "unknown")
                 out["unknown_pct"] = _pct(unknown, totals["orders"])
-            out["artifact"] = {"chart": "bar", "x": "key", "y": "revenue", "rows": "rows"}
+            out["artifact"] = [{"chart": "bar", "x": "key", "y": "revenue", "rows": "rows"}]
         if compare:
-            out["compare"] = self._compare(compare, other, prod, group_by, totals, rows)
+            out["compare"] = self._compare(p, compare, prod, group_by, rows)
         return out
 
     def _compare(
         self,
+        p: Period,
         kind: Compare,
-        other: Period | None,
         product: str | None,
         group_by: str | None,
-        totals: dict[str, Any],
         rows: list[dict[str, Any]],
     ) -> dict[str, Any]:
-        if other is None:
-            return {"type": kind, "period": None, "note": "no data for the earlier period"}
-        before, before_rows = self._sales(other, product, group_by)
+        """The like-for-like pair. It can cover fewer days than `p` (trimmed to the data),
+        so it carries its own totals and `p`'s headline totals stay as asked."""
+        out: dict[str, Any] = {"type": kind, "now": None, "before": None, "change_pct": None}
+        for r in rows:
+            r["revenue_change_pct"] = None
+        pair = comparison(p, kind, self.first)
+        if pair is None:
+            return out | {"note": "no data for the earlier period"}
+        (now, now_rows), (before, before_rows) = (self._sales(x, product, group_by) for x in pair)
         metrics = ("revenue", "units", "orders", "aov")
-        out: dict[str, Any] = {
-            "type": kind,
-            "period": other.as_dict(),
-            "totals": before,
-            "change_pct": {m: _change(totals[m], before[m]) for m in metrics},
+        out |= {
+            "now": pair[0].as_dict() | {"totals": now},
+            "before": pair[1].as_dict() | {"totals": before},
+            "change_pct": {m: _change(now[m], before[m]) for m in metrics},
+            "note": None,
         }
         if group_by and group_by != "month":  # months never line up across windows
-            prev = {r["key"]: r for r in before_rows}
+            a = {r["key"]: r["revenue"] for r in now_rows}
+            b = {r["key"]: r["revenue"] for r in before_rows}
             for r in rows:
-                r["revenue_change_pct"] = _change(
-                    r["revenue"], prev.get(r["key"], {}).get("revenue")
-                )
+                r["revenue_change_pct"] = _change(a.get(r["key"]), b.get(r["key"]))
         return out
 
     def get_ratings(
@@ -206,7 +208,7 @@ class SalesDB:
         out: dict[str, Any] = {"period": p.as_dict(), "product": prod, "totals": totals}
         if group_by:
             out |= {"group_by": group_by, "rows": rows}
-            out["artifact"] = {"chart": "bar", "x": "key", "y": "avg_rating", "rows": "rows"}
+            out["artifact"] = [{"chart": "bar", "x": "key", "y": "avg_rating", "rows": "rows"}]
         return out
 
     def sales_report(self, period: str) -> dict[str, Any]:

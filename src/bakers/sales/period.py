@@ -74,7 +74,10 @@ def parse_period(text: str, now: date, first: date) -> Period:
     text = text.strip().lower()
     if text == "all":
         return Period("all", first, now, "all", partial=False)
-    label, start, end, unit = _window(text, now)
+    try:
+        label, start, end, unit = _window(text, now)
+    except ValueError as e:  # a year date() can't hold, e.g. 0000 or 9999-12
+        raise ToolError(f"invalid period {text!r}. Valid forms: {VALID}") from e
     if unit != "year":  # month/quarter `end` above is the next unit's first day
         end -= ONE_DAY
     if end < first or start > now:
@@ -103,7 +106,10 @@ def comparison(p: Period, compare: Compare, first: date) -> tuple[Period, Period
         raise ToolError("period 'all' has nothing to compare with; pick a year, quarter or month")
     months = 12 if compare == "yoy" else UNIT_MONTHS[p.unit]
     start = shift_months(p.start, -months)
-    end = shift_months(p.end + ONE_DAY, -months) - ONE_DAY
+    if p.partial:  # same days: Jun 1-13 -> May 1-13 (clamped: Mar 30 -> Feb 28)
+        end = shift_months(p.end, -months)
+    else:  # the whole earlier unit: all of March -> all of February
+        end = shift_months(p.end + ONE_DAY, -months) - ONE_DAY
     if end < first:
         return None
     current = p

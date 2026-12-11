@@ -1,5 +1,6 @@
 """Sales tools (SPEC §7): period parsing, like-for-like comparisons and the KPIs."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from fastmcp.exceptions import ToolError
 
 from bakers.core.config import Settings
 from bakers.sales.db import SalesDB
-from bakers.sales.period import comparison, parse_period
+from bakers.sales.period import Compare, comparison, parse_period
 
 pytestmark = pytest.mark.unit
 REPO = Path(__file__).parent.parent
@@ -75,7 +76,7 @@ def test_period_windows(text: str, start: date, end: date, partial: bool) -> Non
     assert (p.start, p.end, p.partial) == (start, end, partial)
 
 
-@pytest.mark.parametrize("text", ["2024-13", "Q3", "yesterday", "2030", "2021"])
+@pytest.mark.parametrize("text", ["2024-13", "Q3", "yesterday", "2030", "2021", "0000", "9999-12"])
 def test_bad_period_is_a_retryable_error(text: str) -> None:
     with pytest.raises(ToolError, match=r"period|no data"):
         parse_period(text, NOW, FIRST)
@@ -102,6 +103,22 @@ def test_previous_is_like_for_like(text: str, start: date, end: date) -> None:
     pair = comparison(parse_period(text, NOW, FIRST), "previous", FIRST)
     assert pair
     assert (pair[1].start, pair[1].end) == (start, end)
+
+
+@pytest.mark.parametrize(
+    ("now", "text", "kind", "end"),
+    [
+        (date(2025, 3, 30), "2025-03", "previous", date(2025, 2, 28)),  # clamp, not Feb 27
+        (date(2024, 2, 28), "2024-02", "yoy", date(2023, 2, 28)),
+        (date(2025, 5, 30), "2025-05", "previous", date(2025, 4, 30)),
+    ],
+)
+def test_partial_month_end_clamps_to_the_shorter_month(
+    now: date, text: str, kind: Compare, end: date
+) -> None:
+    pair = comparison(parse_period(text, now, FIRST), kind, FIRST)
+    assert pair
+    assert pair[1].end == end
 
 
 def test_comparison_before_the_data_trims_both_sides() -> None:
@@ -132,13 +149,37 @@ def test_nullable_group_reports_unknown_share(tiny: SalesDB) -> None:
     out = tiny.get_sales("all", group_by="payment")
     assert {r["key"] for r in out["rows"]} == {"Cash", "Credit Card", "unknown"}
     assert out["unknown_pct"] == 25.0
-    assert out["artifact"]["chart"] == "bar"
+    assert [a["chart"] for a in out["artifact"]] == ["bar"]
 
 
 def test_yoy_excludes_days_after_now_in_the_earlier_year(tiny: SalesDB) -> None:
     out = tiny.get_sales("ytd", compare="yoy")
-    assert out["compare"]["totals"]["revenue"] == 13.0  # Jun 20 2024 Lemonade not counted
-    assert out["compare"]["change_pct"]["revenue"] == round(100 * (24.5 - 13) / 13, 1)
+    assert out["totals"]["revenue"] == 24.5  # headline stays the asked-for window
+    cmp = out["compare"]
+    assert cmp["before"]["totals"]["revenue"] == 13.0  # Jun 20 2024 Lemonade not counted
+    assert cmp["now"]["start"] == "2025-03-01"  # data starts 2024-03-01: both sides trimmed
+    assert cmp["change_pct"]["revenue"] == round(100 * (24.5 - 13) / 13, 1)
+
+
+def test_compare_keeps_its_keys_when_there_is_nothing_before(tiny: SalesDB) -> None:
+    out = tiny.get_sales("2024", group_by="product", compare="yoy")
+    assert out["compare"] == {
+        "type": "yoy",
+        "now": None,
+        "before": None,
+        "change_pct": None,
+        "note": "no data for the earlier period",
+    }
+    assert {r["revenue_change_pct"] for r in out["rows"]} == {None}
+
+
+def test_concurrent_calls_get_their_own_results(tiny: SalesDB) -> None:
+    """FastMCP runs sync tools on a thread pool; one shared cursor mixed results up."""
+    periods = ["2024", "2025", "all"] * 50
+    expected = {p: tiny.sales_report(p) for p in set(periods)}
+    with ThreadPoolExecutor(16) as pool:
+        got = list(pool.map(tiny.sales_report, periods))
+    assert all(g == expected[p] for p, g in zip(periods, got, strict=True))
 
 
 def test_reviews_get_product_and_price_from_text(tiny: SalesDB) -> None:
@@ -191,7 +232,7 @@ def test_lemonade_2025_rating(real: SalesDB) -> None:
 def test_real_yoy_window(real: SalesDB) -> None:
     out = real.get_sales("2025", compare="yoy")
     assert (out["period"]["start"], out["period"]["end"]) == ("2025-01-01", "2025-06-13")
-    assert (out["compare"]["period"]["start"], out["compare"]["period"]["end"]) == (
+    assert (out["compare"]["before"]["start"], out["compare"]["before"]["end"]) == (
         "2024-01-01",
         "2024-06-13",
     )
