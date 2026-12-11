@@ -102,6 +102,7 @@ Flag = Literal[
     "llm_boilerplate",
     "parse_failure",
 ]
+DocType = Literal["recipe", "procedure", "policy", "reference", "strategy"]
 
 
 class ManifestEntry(_Strict):
@@ -110,6 +111,7 @@ class ManifestEntry(_Strict):
     # The reviewed bytes. A file swapped in under an approved name is denied.
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     domain: Domain | None = None
+    doc_type: DocType | None = None  # payload field, for filtered search (SPEC §5)
     include: bool
     reason: str
     flags: list[Flag] = []
@@ -120,10 +122,10 @@ class ManifestEntry(_Strict):
 
     @model_validator(mode="after")
     def _consistent(self) -> "ManifestEntry":
-        if self.include and self.domain is None:
-            raise ValueError("an included file needs a domain")
-        if not self.include and (self.domain or self.parts):
-            raise ValueError("an excluded file has no domain or parts")
+        if self.include and (self.domain is None or self.doc_type is None):
+            raise ValueError("an included file needs a domain and a doc_type")
+        if not self.include and (self.domain or self.doc_type or self.parts):
+            raise ValueError("an excluded file has no domain, doc_type or parts")
         if self.secret and (self.include or "confidential" not in self.flags):
             raise ValueError("a secret file is excluded and flagged confidential")
         return self
