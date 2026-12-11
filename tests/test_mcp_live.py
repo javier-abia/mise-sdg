@@ -8,6 +8,7 @@ from dataclasses import replace
 
 import pytest
 from conftest import REPO, call, serve, token
+from fastmcp.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
 
 from bakers.core.config import Config
@@ -56,9 +57,46 @@ def test_search_never_leaves_role_collections(
     cfg: Config, deps: Deps, url: str, role: str, query: str
 ) -> None:
     hits = call(url, token(deps.jwt_secret, role), "docs", "search_docs", {"query": query})
-    hits = hits["result"]
-    assert hits, "the role's own collections should still return something"
-    assert {h["collection"] for h in hits} <= set(cfg.roles[role].collections)
+    assert {h["collection"] for h in hits["hits"]} <= set(cfg.roles[role].collections)
+
+
+@pytest.mark.parametrize(
+    ("role", "query", "doc_id"),
+    [
+        ("baker", "What allergens are in the lemon pie?", "file_002"),
+        ("baker", "What should I do if there is a fire?", "file_034"),
+        ("hr", "Can I wear jeans to work?", "file_032"),
+    ],
+)
+def test_search_finds_the_answer(deps: Deps, url: str, role: str, query: str, doc_id: str) -> None:
+    out = call(url, token(deps.jwt_secret, role), "docs", "search_docs", {"query": query})
+    assert out["status"] == "ok"
+    assert doc_id in {h["doc_id"] for h in out["hits"]}
+    assert [h["doc_id"] for h in out["hits"]] == sorted(h["doc_id"] for h in out["hits"])
+
+
+@pytest.mark.parametrize(
+    ("role", "query"),
+    [
+        ("baker", "Who won the 1998 football world cup?"),
+        ("baker", "What is the vacation policy for employees?"),
+        ("hr", "What does the virality strategy report recommend?"),
+    ],
+)
+def test_search_not_found(deps: Deps, url: str, role: str, query: str) -> None:
+    out = call(url, token(deps.jwt_secret, role), "docs", "search_docs", {"query": query})
+    assert out == {"status": "not_found", "hits": []}
+
+
+def test_unknown_product_lists_valid_ones(deps: Deps, url: str) -> None:
+    with pytest.raises(ToolError, match=r"Valid products: .*Lemon Pie"):
+        call(
+            url,
+            token(deps.jwt_secret, "baker"),
+            "docs",
+            "search_docs",
+            {"query": "recipe", "product": "Cheesecake"},
+        )
 
 
 def test_cofounder_finds_strategy(deps: Deps, url: str) -> None:
@@ -68,8 +106,9 @@ def test_cofounder_finds_strategy(deps: Deps, url: str) -> None:
         "docs",
         "search_docs",
         {"query": "What does the virality report recommend?"},
-    )["result"]
-    assert hits[0]["collection"] == "strategy"
+    )
+    assert hits["status"] == "ok"
+    assert {h["collection"] for h in hits["hits"]} == {"strategy"}
 
 
 @pytest.mark.parametrize("role", ["baker", "sales", "hr"])

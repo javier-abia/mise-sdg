@@ -65,7 +65,13 @@ def deps(tmp_path_factory: pytest.TempPathFactory) -> Deps:
     key = Fernet.generate_key()
     write_secret(tmp / "secret", key, Recipe(doc_id="s", product="Cheesecake"), MARKER)
     return Deps(
-        qdrant, FakeEmbedder(), JWT, Fernet(key), tmp / "secret", tmp / "logs" / "audit.log"
+        qdrant,
+        FakeEmbedder(),
+        lambda _q, texts: [1.0] * len(texts),
+        JWT,
+        Fernet(key),
+        tmp / "secret",
+        tmp / "logs" / "audit.log",
     )
 
 
@@ -113,7 +119,7 @@ def test_role_reaches_only_its_mounts(url: str, role: str, allowed: set[str]) ->
     [("baker", {"bakery", "general"}), ("hr", {"hr", "general"}), ("cofounder", set(DOMAINS))],
 )
 def test_search_stays_in_role_collections(url: str, role: str, allowed: set[str]) -> None:
-    hits = call(url, token(JWT, role), "docs", "search_docs", {"query": "anything"})["result"]
+    hits = call(url, token(JWT, role), "docs", "search_docs", {"query": "anything"})["hits"]
     assert hits
     assert {h["collection"] for h in hits} <= allowed
 
