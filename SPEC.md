@@ -201,7 +201,9 @@ Don't rely on the `file_0NN` naming pattern (`file_29.docx` breaks it).
 1. Validate the arguments. An unknown `product` gets a `ModelRetry` listing the valid ones. Keyword rules add missing filters (e.g. "allergens" → `section`).
 2. For each collection the role allows: hybrid query (dense + BM25 prefetch, RRF fusion), top ~20 per collection.
 3. **Soft filters:** if fewer than 3 hits come back, retry without the quality filters. The role → collection boundary is never relaxed.
-4. Remove duplicates on `(doc_id, chunk_index)`, rerank all candidates together, keep the **top 3**.
+4. Remove duplicates on `(doc_id, chunk_index)`, rerank the best **10** candidates together, keep the **top 3**. The cut is for latency: bge-reranker on 2 CPU threads takes ~0.5 s per chunk, so all ~60 candidates would take ~30 s. Filtered hits enter the pool before soft-filter hits.
+   - Implementation note: the MCP server raises a `ToolError` (it can't raise PydanticAI's `ModelRetry`). The agent sees it as a tool error and retries.
+   - The "keyword rules" fill `section` only when the question names a known product, so a general question is never narrowed to recipe sections.
 5. If the best reranker score is below **τ** (tuned on the dev split), return a fixed **"not found"** with no LLM call.
 6. Sort the kept chunks by `doc_id`, so the prompt prefix stays stable for prefix caching.
 
