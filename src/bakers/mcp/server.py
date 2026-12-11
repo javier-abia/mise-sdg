@@ -5,7 +5,7 @@ Access is decided here, from the JWT in the `Authorization` header, never from t
 - Identity: a token that isn't valid, unexpired and for a known role gets 401.
 - Capability: each mount needs one capability (`MOUNTS`). A role without it gets 403.
 - Data: `search_docs` searches only the role's collections. It takes no collection
-  argument, and the schema rejects unknown arguments.
+  argument, and the schema rejects unknown arguments. The pipeline is in `docs.py`.
 
 `/secret` re-checks the role inside the tool and writes one audit line, nothing else.
 Every sub-server masks unexpected errors, so no exception text (paths, collection
@@ -13,7 +13,6 @@ names, recipe content) reaches the model; only deliberate `ToolError`s do.
 """
 
 import json
-from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,14 +29,14 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 from bakers.core.auth import Identity, verify_token
-from bakers.core.config import Config, Role
-from bakers.ingest.index import DENSE, DOMAINS, Embedder
+from bakers.core.config import Config, DocType, Role
+from bakers.ingest.index import DOMAINS, Embedder
 from bakers.ingest.recipe import SECRET_FILES
+from bakers.mcp.docs import Embed, Rerank, Reranker, SearchResult, Section, search
 
 # Mount path → the capability a role needs to reach it.
 MOUNTS = {"docs": "retrieval", "sales": "sales", "kitchen": "kitchen", "secret": "secret"}
 MCP_PATH = "/mcp"  # endpoint inside each mount: /docs/mcp, /secret/mcp, …
-TOP_K = 3
 
 
 def capabilities(role: Role) -> list[str]:
@@ -73,13 +72,11 @@ def current_identity() -> Identity:
     return Identity(user=token.claims["sub"], role=token.claims["role"])
 
 
-Embed = Callable[[Sequence[str]], list[list[float]]]
-
-
 @dataclass(frozen=True)
 class Deps:
     qdrant: QdrantClient
     embed: Embed
+    rerank: Rerank
     jwt_secret: bytes
     fernet: Fernet
     secret_dir: Path  # data/secret
@@ -90,27 +87,19 @@ def docs_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
     mcp = FastMCP("docs", mask_error_details=True)
 
     @mcp.tool
-    def search_docs(query: str) -> list[dict[str, Any]]:
-        """Search the documents this user may read. Returns the top chunks with sources."""
+    def search_docs(
+        query: str,
+        product: str | None = None,
+        section: Section | None = None,
+        doc_type: DocType | None = None,
+    ) -> SearchResult:
+        """Search the documents this user may read. Returns up to 3 chunks with their
+        sources (`doc_id`, `section`), or status `not_found` when nothing is relevant.
+        `product` narrows to one recipe's product; an unknown one lists the valid names."""
         collections = [c for c in roles[current_identity().role].collections if c in DOMAINS]
-        if not collections:
-            return []
-        vector = deps.embed([query])[0]
-        hits = []
-        for c in collections:
-            points = deps.qdrant.query_points(c, query=vector, using=DENSE, limit=TOP_K).points
-            hits += [(p.score, c, p.payload or {}) for p in points]
-        hits.sort(key=lambda h: h[0], reverse=True)
-        return [
-            {
-                "doc_id": p["doc_id"],
-                "section": p.get("section"),
-                "collection": c,
-                "score": round(score, 4),
-                "text": p["text"],
-            }
-            for score, c, p in hits[:TOP_K]
-        ]
+        return search(
+            deps.qdrant, deps.embed, deps.rerank, collections, query, product, section, doc_type
+        )
 
     return mcp
 
@@ -158,6 +147,7 @@ def default_deps(cfg: Config) -> Deps:
     return Deps(
         qdrant=QdrantClient(url=s.qdrant_url),
         embed=Embedder(s.embed_url),
+        rerank=Reranker(s.rerank_url),
         jwt_secret=(s.secrets_dir / "jwt_secret").read_bytes(),
         fernet=Fernet((s.secrets_dir / "fernet_key").read_bytes()),
         secret_dir=s.data_dir / "secret",
