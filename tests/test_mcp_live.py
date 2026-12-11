@@ -88,6 +88,24 @@ def test_search_not_found(deps: Deps, url: str, role: str, query: str) -> None:
     assert out == {"status": "not_found", "hits": []}
 
 
+@pytest.mark.parametrize(
+    ("query", "product"),
+    [
+        ("Does it contain gluten?", "Lemon Pie"),
+        ("How many servings?", "Red Velvet Cake"),
+        (
+            "What utensils do I need for the donuts?",
+            "Oreo Glazed Donuts with Strawberry Jam Filling",
+        ),
+    ],
+)
+def test_search_stays_on_the_named_product(deps: Deps, url: str, query: str, product: str) -> None:
+    args = {"query": query, "product": product}
+    out = call(url, token(deps.jwt_secret, "baker"), "docs", "search_docs", args)
+    assert out["status"] == "ok"
+    assert {h["product"] for h in out["hits"]} == {product}
+
+
 def test_unknown_product_lists_valid_ones(deps: Deps, url: str) -> None:
     with pytest.raises(ToolError, match=r"Valid products: .*Lemon Pie"):
         call(

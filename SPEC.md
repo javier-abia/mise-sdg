@@ -204,6 +204,7 @@ Don't rely on the `file_0NN` naming pattern (`file_29.docx` breaks it).
 4. Remove duplicates on `(doc_id, chunk_index)`, rerank the best **10** candidates together, keep the **top 3**. The cut is for latency: bge-reranker on 2 CPU threads takes ~0.5 s per chunk, so all ~60 candidates would take ~30 s. Filtered hits enter the pool before soft-filter hits.
    - Implementation note: the MCP server raises a `ToolError` (it can't raise PydanticAI's `ModelRetry`). The agent sees it as a tool error and retries.
    - The "keyword rules" fill `section` only when the question names a known product, so a general question is never narrowed to recipe sections.
+   - Soft filters drop `section` and `doc_type` only. An explicit or mentioned `product` stays, so a follow-up about one recipe never returns another.
 5. If the best reranker score is below **τ** (tuned on the dev split), return a fixed **"not found"** with no LLM call.
 6. Sort the kept chunks by `doc_id`, so the prompt prefix stays stable for prefix caching.
 

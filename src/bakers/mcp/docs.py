@@ -3,8 +3,9 @@
 1. Filters: an unknown `product` is a `ToolError` listing the valid ones (the agent sees it as
    a retry). Keyword rules fill a missing `section` when the question names a product.
 2. Each collection the role allows: top `PER_COLLECTION` dense hits.
-3. Soft filters: with fewer than `MIN_HITS` filtered hits, the unfiltered hits join them
-   (after the filtered ones). Only the filters are dropped; the collections never change.
+3. Soft filters: with fewer than `MIN_HITS` filtered hits, hits without the quality filters
+   (`section`, `doc_type`) join them, after the filtered ones. `product` stays: it names
+   what the question is about. The collections never change.
 4. Dedupe on (doc_id, chunk_index), cut to `RERANK_POOL`, rerank them together, keep the
    top `TOP_K`.
 5. Best rerank score below `TAU` → `not_found`. Otherwise hits sorted by doc_id, so the
@@ -49,13 +50,14 @@ TAU = -3.0
 
 # Question keyword → recipe template section. Applied only when a product is known, so a
 # general question ("allergen policy") is not narrowed to recipe sections.
+# Checked in order, on whole words, with the product name removed ("Donuts" is no "nuts").
 SECTION_KEYWORDS: dict[str, Section] = {
-    r"allergen|allergy|contains?\b|gluten|nuts?\b|dairy|lactose": "Allergen information",
-    r"calorie|nutrition|protein|\bfat\b|sugar content": "Nutritional information",
-    r"serving|serves|portions?|how many people": "Number of servings",
-    r"utensil|equipment|tools?\b": "Utensils needed",
-    r"how long|prep(aration)? time|minutes|hours": "Preparation time",
     r"ingredients?": "Ingredients",
+    r"allergens?|allerg(y|ies|ic)|gluten|nuts?|dairy|lactose": "Allergen information",
+    r"calories|nutrition(al)?|protein|fat|sugar content": "Nutritional information",
+    r"servings?|serves|portions?|how many people": "Number of servings",
+    r"utensils?|equipment|tools?": "Utensils needed",
+    r"how long|prep(aration)? time|minutes|hours": "Preparation time",
 }
 
 
@@ -111,9 +113,11 @@ def mentioned_product(query: str, valid: Sequence[str]) -> str | None:
     return max(found, key=len) if found else None  # "Lemon Pie" over "Pie" if both exist
 
 
-def keyword_section(query: str) -> Section | None:
+def keyword_section(query: str, product: str = "") -> Section | None:
+    if product:
+        query = re.sub(re.escape(product), " ", query, flags=re.IGNORECASE)
     for pattern, section in SECTION_KEYWORDS.items():
-        if re.search(pattern, query, re.IGNORECASE):
+        if re.search(rf"\b({pattern})\b", query, re.IGNORECASE):
             return section
     return None
 
@@ -133,15 +137,17 @@ def search(
     valid = products(qdrant, collections)
     product = resolve_product(product, valid) if product else mentioned_product(query, valid)
     if product and section is None:
-        section = keyword_section(query)
+        section = keyword_section(query, product)
 
     vector = embed([query])[0]
-    filters = {"product": product, "section": section, "doc_type": doc_type}
-    must = [
-        models.FieldCondition(key=k, match=models.MatchValue(value=v))
-        for k, v in filters.items()
-        if v is not None
-    ]
+
+    def where(**filters: str | None) -> models.Filter | None:
+        must = [
+            models.FieldCondition(key=k, match=models.MatchValue(value=v))
+            for k, v in filters.items()
+            if v is not None
+        ]
+        return models.Filter(must=list(must)) if must else None
 
     def dense(flt: models.Filter | None) -> list[tuple[float, str, dict]]:
         out = []
@@ -155,9 +161,9 @@ def search(
     def by_score(hits: list[tuple[float, str, dict]]) -> list[tuple[float, str, dict]]:
         return sorted(hits, key=lambda h: h[0], reverse=True)
 
-    hits = by_score(dense(models.Filter(must=must))) if must else []
-    if len(hits) < MIN_HITS:  # soft filters: same collections, no filters
-        hits += by_score(dense(None))  # after the filtered hits, so the cut keeps those
+    hits = by_score(dense(where(product=product, section=section, doc_type=doc_type)))
+    if len(hits) < MIN_HITS and (section or doc_type):  # soft filters: same collections
+        hits += by_score(dense(where(product=product)))  # after: the pool cut keeps the first
 
     seen: set[tuple[str, int]] = set()
     pool = []

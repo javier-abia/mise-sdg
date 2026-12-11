@@ -112,6 +112,14 @@ def test_keywords_add_section_filter(qdrant: QdrantClient) -> None:
     assert "Allergen information" in {h.section for h in out.hits}
 
 
+def test_soft_filters_keep_the_product(qdrant: QdrantClient) -> None:
+    """Dropping the section filter must not drop the product the caller named."""
+    q = "allergen information details"
+    out = search(qdrant, embed, Rerank(), ["bakery"], q, product="Apple Pie")
+    assert out.status == "ok"
+    assert {h.product for h in out.hits} == {"Apple Pie"}
+
+
 def test_filters_hold_when_enough_hits(qdrant: QdrantClient) -> None:
     rerank = Rerank()
     search(qdrant, embed, rerank, ["bakery"], "how do I make it", product="Apple Pie")
@@ -158,7 +166,9 @@ def test_no_collections_is_not_found(qdrant: QdrantClient) -> None:
         ("How many people does it serve?", "Number of servings"),
         ("How long does it take?", "Preparation time"),
         ("What do I bake it in?", None),
+        ("What ingredients does it contain?", "Ingredients"),
+        ("How many servings do the Oreo Glazed Donuts make?", "Number of servings"),
     ],
 )
 def test_keyword_section(query: str, section: str | None) -> None:
-    assert keyword_section(query) == section
+    assert keyword_section(query, "Oreo Glazed Donuts") == section
