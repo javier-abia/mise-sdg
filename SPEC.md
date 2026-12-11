@@ -231,6 +231,9 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 - **"Now" = 2025-06-13** (the last date in the data). Every answer states the period it used.
 - **`period`** is parsed by code. Valid values: `2024`, `2024-Q3`, `2024-05`, `last_month`, `ytd`, `all`.
 - **Comparisons are always like-for-like.** For example, 2025 vs 2024 compares Jan 1 → Jun 13 in both years. Partial periods return `partial: true` plus the number of days covered.
+  - A full unit compares with the whole unit before it (March → all of February). A clipped one compares the same days (Jun 1–13 → May 1–13).
+  - When the earlier window starts before the data (Apr 2022), both sides are trimmed to the same days. The pair goes under `compare.now` / `compare.before` with its own totals, and the headline `totals` stay the period that was asked for.
+- **Every period is clipped to the data** (2022-04-01 → now), so `2025` and `ytd` are the same window.
 - **Products** are matched case-insensitively against the 7 product names. An invalid value gets a `ModelRetry` listing the valid options.
 - **Quadrants:** rating ≥ 4.0 counts as good; revenue above the median of the 7 products counts as high.
   - star = good, high
@@ -239,7 +242,10 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
   - review = bad, low
 - **Null columns:** `time_of_sale` and `payment` are 20% / 11% null. They are only available as a `group_by`, always with a "% unknown" figure.
 - **Ratings, not sentiment:** reviews use the star rating only. The review text is generated from the rating, so sentiment analysis would add nothing.
-- Tools return JSON. The API turns that JSON into Markdown tables plus an `artifact` event for charts.
+- **Reviews:** 119 of 2,390 have no text, so they have no product. They count only in unfiltered totals.
+- **Price history** lists every price each product had up to the period end, so a rise just before the period still shows.
+- Tools return JSON. The API turns that JSON into Markdown tables plus an `artifact` event for charts. `artifact` is always a list of `{chart, x, y, rows}`, where `rows` names a key of the same result.
+- DuckDB queries use one cursor each: FastMCP runs sync tools on a thread pool, and a shared connection mixes results across calls.
 
 ---
 
