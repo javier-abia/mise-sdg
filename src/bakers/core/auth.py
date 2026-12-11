@@ -33,6 +33,9 @@ def verify_token(secret: bytes, token: str, roles: set[str]) -> Identity | None:
     except jwt.PyJWTError:
         return None
     user, role = claims["sub"], claims["role"]
-    if not isinstance(user, str) or not isinstance(role, str) or role not in roles:
+    if not isinstance(role, str) or role not in roles:
+        return None
+    # `sub` lands in the audit log: one printable line, or the token is refused.
+    if not isinstance(user, str) or not user.isprintable() or not user.strip():
         return None
     return Identity(user=user, role=role)

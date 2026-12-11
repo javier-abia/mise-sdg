@@ -8,6 +8,8 @@ Access is decided here, from the JWT in the `Authorization` header, never from t
   argument, and the schema rejects unknown arguments.
 
 `/secret` re-checks the role inside the tool and writes one audit line, nothing else.
+Every sub-server masks unexpected errors, so no exception text (paths, collection
+names, recipe content) reaches the model; only deliberate `ToolError`s do.
 """
 
 import json
@@ -85,7 +87,7 @@ class Deps:
 
 
 def docs_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
-    mcp = FastMCP("docs")
+    mcp = FastMCP("docs", mask_error_details=True)
 
     @mcp.tool
     def search_docs(query: str) -> list[dict[str, Any]]:
@@ -114,7 +116,6 @@ def docs_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
 
 
 def secret_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
-    # Mask errors: an exception message must never carry recipe content to the client.
     mcp = FastMCP("secret", mask_error_details=True)
 
     @mcp.tool
@@ -137,8 +138,8 @@ def secret_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
 def build_app(cfg: Config, deps: Deps) -> Starlette:
     servers = {
         "docs": docs_server(cfg.roles, deps),
-        "sales": FastMCP("sales"),  # tools: #10
-        "kitchen": FastMCP("kitchen"),  # tools: #11
+        "sales": FastMCP("sales", mask_error_details=True),  # tools: #10
+        "kitchen": FastMCP("kitchen", mask_error_details=True),  # tools: #11
         "secret": secret_server(cfg.roles, deps),
     }
     apps = {}

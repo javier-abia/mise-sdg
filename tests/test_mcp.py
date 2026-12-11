@@ -1,6 +1,7 @@
 """Access control on the real MCP app (SPEC §3), with in-memory Qdrant and a fake embedder."""
 
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -155,3 +156,11 @@ def test_mounts_expose_their_tools(url: str) -> None:
     cofounder = token(JWT, "cofounder")
     assert tools(url, cofounder, "docs") == ["search_docs"]
     assert tools(url, cofounder, "secret") == ["get_secret_recipe"]
+
+
+def test_unexpected_errors_are_masked(cfg: Config, deps: Deps) -> None:
+    """A broken backend surfaces as a generic error, not its internals (collection names…)."""
+    broken = replace(deps, qdrant=QdrantClient(":memory:"))  # no collections
+    with serve(build_app(cfg, broken)) as u, pytest.raises(ToolError) as e:
+        call(u, token(JWT, "baker"), "docs", "search_docs", {"query": "x"})
+    assert str(e.value) == "Error calling tool 'search_docs'"

@@ -23,9 +23,20 @@ def test_round_trip() -> None:
         issue_token(SECRET, Identity("ana", "admin")),  # unknown role
         jwt.encode({"sub": "ana", "role": "cofounder"}, SECRET, ALGORITHM),  # no exp
         jwt.encode({"sub": "ana", "role": "cofounder", "exp": 9999999999}, "", "none"),
+        issue_token(SECRET, Identity("", "baker")),  # empty user
+        issue_token(SECRET, Identity("ana\nsecret accessed by carla", "baker")),  # forged audit
         "not-a-jwt",
     ],
-    ids=["wrong-key", "expired", "unknown-role", "no-exp", "alg-none", "garbage"],
+    ids=[
+        "wrong-key",
+        "expired",
+        "unknown-role",
+        "no-exp",
+        "alg-none",
+        "empty-sub",
+        "newline-sub",
+        "garbage",
+    ],
 )
 def test_rejected(token: str) -> None:
     assert verify_token(SECRET, token, ROLES) is None
