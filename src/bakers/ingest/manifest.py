@@ -81,7 +81,7 @@ def disagreements(proposed: ManifestEntry, current: ManifestEntry | None) -> lis
     out = []
     if proposed.sha256 != current.sha256:
         return ["sha256: file changed since review, so never indexed"]
-    for field in ("include", "domain", "parts", "secret"):
+    for field in ("include", "domain", "doc_type", "parts", "secret"):
         p, c = getattr(proposed, field), getattr(current, field)
         if p != c:
             out.append(f"{field}: rules say {p!r}, manifest says {c!r}")

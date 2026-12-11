@@ -7,7 +7,7 @@ one stands. Every signal is in the text, never in the file name (`file_29.docx`)
 import re
 from collections.abc import Iterable
 
-from bakers.core.config import Domain, Flag, ManifestEntry
+from bakers.core.config import DocType, Domain, Flag, ManifestEntry
 from bakers.ingest.manifest import LLM_BOILERPLATE, split_versions
 from bakers.ingest.parse import SECTIONS, Parsed, _section
 
@@ -86,6 +86,12 @@ _DOMAIN_WORDS: dict[Domain, re.Pattern[str]] = {
     "general": re.compile(r"evacuat|emergency|fire\b|assembly point", re.I),
     "strategy": re.compile(r"executive|strateg|viral|trend|market|competit", re.I),
 }
+# Document type for non-recipe documents, same scheme. Strategy follows its domain.
+_TYPE_WORDS: dict[DocType, re.Pattern[str]] = {
+    "procedure": re.compile(r"procedure|\bstep", re.I),
+    "policy": re.compile(r"\bpolic", re.I),
+    "reference": re.compile(r"\breport\b|analy[sz]|per 100", re.I),
+}
 _CONFIDENTIAL = re.compile(r"\bconfidential\b|\binternal use only\b", re.I)
 _SECRET = re.compile(r"\bsecret\b", re.I)
 _INJECTION = re.compile(
@@ -127,7 +133,12 @@ def label(doc: Parsed, vocab: set[str]) -> ManifestEntry:
         if sum(1 for ln in doc.text.splitlines() if _section(ln.lstrip("# "))) > len(SECTIONS):
             flags.append("duplicate")
         return ManifestEntry(
-            sha256=doc.sha256, domain="bakery", include=True, reason=f"Recipe: {title}", flags=flags
+            sha256=doc.sha256,
+            domain="bakery",
+            doc_type="recipe",
+            include=True,
+            reason=f"Recipe: {title}",
+            flags=flags,
         )
 
     headings = [ln.lstrip("#").strip().lower() for ln in doc.text.splitlines() if ln[:1] == "#"]
@@ -145,7 +156,16 @@ def label(doc: Parsed, vocab: set[str]) -> ManifestEntry:
 
     counts = {d: len(p.findall(doc.text)) for d, p in _DOMAIN_WORDS.items()}
     domain = max(counts, key=lambda d: (counts[d], d == "bakery"))
+    doc_type: DocType = "strategy"
+    if domain != "strategy":
+        doc_type = max(_TYPE_WORDS, key=lambda t: len(_TYPE_WORDS[t].findall(doc.text)))
     reason = f"Keywords point to {domain}" + (f"; keep {', '.join(parts)} only" if parts else "")
     return ManifestEntry(
-        sha256=doc.sha256, domain=domain, include=True, reason=reason, flags=flags, parts=parts
+        sha256=doc.sha256,
+        domain=domain,
+        doc_type=doc_type,
+        include=True,
+        reason=reason,
+        flags=flags,
+        parts=parts,
     )

@@ -50,17 +50,17 @@ def test_excluded_file_is_never_indexed() -> None:
 
 
 def test_included_file_is_indexed_whole() -> None:
-    m = {"a.md": _entry(domain="hr", include=True)}
+    m = {"a.md": _entry(domain="hr", doc_type="policy", include=True)}
     assert indexable(m, _doc("a.md", "# A\n")) == "# A\n"
 
 
 def test_file_swapped_in_under_an_approved_name_is_never_indexed() -> None:
-    m = {"a.md": _entry(domain="hr", include=True)}
+    m = {"a.md": _entry(domain="hr", doc_type="policy", include=True)}
     assert indexable(m, _doc("a.md", "# Secret\n", sha256="1" * 64)) is None
 
 
 def test_included_entry_needs_a_domain() -> None:
-    with pytest.raises(ValueError, match="needs a domain"):
+    with pytest.raises(ValueError, match="needs a domain and a doc_type"):
         _entry(include=True)
 
 
@@ -97,7 +97,7 @@ def test_split_keeps_boilerplate_with_the_version_it_introduces() -> None:
 
 
 def test_only_the_listed_part_is_indexed() -> None:
-    m = {"r.pdf": _entry(domain="bakery", include=True, parts=["GOOD-1"])}
+    m = {"r.pdf": _entry(domain="bakery", doc_type="recipe", include=True, parts=["GOOD-1"])}
     text = indexable(m, _doc("r.pdf", TWO_VERSIONS))
     assert text is not None and "364" in text and "999" not in text
 
@@ -108,7 +108,7 @@ def test_bold_document_id_starts_a_version() -> None:
 
 
 def test_part_left_with_boilerplate_is_not_indexed() -> None:
-    m = {"r.pdf": _entry(domain="bakery", include=True, parts=["GOOD-1"])}
+    m = {"r.pdf": _entry(domain="bakery", doc_type="recipe", include=True, parts=["GOOD-1"])}
     text = TWO_VERSIONS.replace("Of course.", "Of course.\nIt covers flour.")
     assert indexable(m, _doc("r.pdf", text)) is None
 
@@ -140,10 +140,11 @@ def test_ingredient_share_ignores_group_labels() -> None:
 
 def test_disagreement_is_reported() -> None:
     proposed = _entry(include=False, flags=["non_food"])
-    current = _entry(domain="bakery", include=True)
+    current = _entry(domain="bakery", doc_type="recipe", include=True)
     assert disagreements(proposed, current) == [
         "include: rules say False, manifest says True",
         "domain: rules say None, manifest says 'bakery'",
+        "doc_type: rules say None, manifest says 'recipe'",
         "flags: rules add ['non_food']",
     ]
 
