@@ -65,6 +65,32 @@ services:
     ports: ["127.0.0.1:8082:8080"]
     mem_limit: 1536m
 
+  ingest:
+    # One-shot (SPEC §5, §12): runs on `docker compose up` and exits; a rerun is
+    # `docker compose run --rm ingest`. The only service that sees the dataset, read-only. Writes data/ (recipe JSON, encrypted secret, index
+    # state) as the host user, so files on the host stay editable.
+    build: .
+    image: bakers
+    command: ingest
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      BAKERS_DATASET_DIR: /dataset
+      BAKERS_SECRETS_DIR: /run/secrets
+      BAKERS_DATA_DIR: /app/data
+      BAKERS_QDRANT_URL: http://qdrant:6333
+      BAKERS_EMBED_URL: http://embed:8080
+    volumes:
+      - ./docs/SDG_DSPractice_TechnicalTest_GenAI:/dataset:ro
+      - ./data:/app/data
+    secrets: [fernet_key]
+    depends_on:
+      qdrant: { condition: service_healthy }
+      embed: { condition: service_healthy }
+
+secrets:
+  fernet_key:
+    file: ./secrets/fernet_key
+
 volumes:
   qdrant:
   cuda-cache:
