@@ -10,6 +10,7 @@ from cryptography.fernet import Fernet
 from fastmcp.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
 from qdrant_client import QdrantClient
+from test_sales import NOW, write_tiny
 
 from bakers.core.config import Config
 from bakers.ingest.chunk import Chunk
@@ -17,6 +18,7 @@ from bakers.ingest.index import DOMAINS, Embedder, sync
 from bakers.ingest.recipe import Recipe, write_secret
 from bakers.mcp import server
 from bakers.mcp.server import Deps, build_app
+from bakers.sales.db import SalesDB
 
 pytestmark = [
     pytest.mark.unit,
@@ -72,6 +74,7 @@ def deps(tmp_path_factory: pytest.TempPathFactory) -> Deps:
         Fernet(key),
         tmp / "secret",
         tmp / "logs" / "audit.log",
+        SalesDB(write_tiny(tmp / "ds"), NOW),
     )
 
 
@@ -162,6 +165,14 @@ def test_mounts_expose_their_tools(url: str) -> None:
     cofounder = token(JWT, "cofounder")
     assert tools(url, cofounder, "docs") == ["search_docs"]
     assert tools(url, cofounder, "secret") == ["get_secret_recipe"]
+    assert tools(url, cofounder, "sales") == ["get_sales", "get_ratings", "sales_report"]
+
+
+def test_sales_tool_returns_json_and_retries_bad_args(url: str) -> None:
+    out = call(url, token(JWT, "sales"), "sales", "get_sales", {"period": "all"})
+    assert out["totals"]["orders"] == 4
+    with pytest.raises(ToolError, match="Valid products"):
+        call(url, token(JWT, "sales"), "sales", "get_ratings", {"period": "all", "product": "x"})
 
 
 def test_unexpected_errors_are_masked(cfg: Config, deps: Deps) -> None:

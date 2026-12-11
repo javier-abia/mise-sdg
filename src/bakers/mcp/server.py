@@ -33,6 +33,8 @@ from bakers.core.config import Config, DocType, Role
 from bakers.ingest.index import DOMAINS, Embedder
 from bakers.ingest.recipe import SECRET_FILES
 from bakers.mcp.docs import Embed, Rerank, Reranker, SearchResult, Section, search
+from bakers.sales.db import RatingsGroup, SalesDB, SalesGroup
+from bakers.sales.period import Compare
 
 # Mount path → the capability a role needs to reach it.
 MOUNTS = {"docs": "retrieval", "sales": "sales", "kitchen": "kitchen", "secret": "secret"}
@@ -81,6 +83,7 @@ class Deps:
     fernet: Fernet
     secret_dir: Path  # data/secret
     audit_log: Path  # logs/audit.log
+    sales: SalesDB
 
 
 def docs_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
@@ -100,6 +103,39 @@ def docs_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
         return search(
             deps.qdrant, deps.embed, deps.rerank, collections, query, product, section, doc_type
         )
+
+    return mcp
+
+
+def sales_server(db: SalesDB) -> FastMCP:
+    """Every number comes from DuckDB; each result names the period it covers. `period` is
+    one of 2024, 2024-Q3, 2024-05, last_month, ytd, all. "Now" is the last day of data."""
+    mcp = FastMCP("sales", mask_error_details=True)
+
+    @mcp.tool
+    def get_sales(
+        period: str,
+        product: str | None = None,
+        group_by: SalesGroup | None = None,
+        compare: Compare | None = None,
+    ) -> dict[str, Any]:
+        """Revenue, units, orders and average order value for a period, optionally for one
+        product, split by `group_by`, and compared like-for-like with the year before
+        (`yoy`) or the period before (`previous`)."""
+        return db.get_sales(period, product, group_by, compare)
+
+    @mcp.tool
+    def get_ratings(
+        period: str, product: str | None = None, group_by: RatingsGroup | None = None
+    ) -> dict[str, Any]:
+        """Average star rating, review count, % positive (4-5) and % negative (1-2)."""
+        return db.get_ratings(period, product, group_by)
+
+    @mcp.tool
+    def sales_report(period: str) -> dict[str, Any]:
+        """Overview: KPIs per product, product mix, rating x revenue quadrant, what went up
+        or down against the previous period, and price history."""
+        return db.sales_report(period)
 
     return mcp
 
@@ -127,7 +163,7 @@ def secret_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
 def build_app(cfg: Config, deps: Deps) -> Starlette:
     servers = {
         "docs": docs_server(cfg.roles, deps),
-        "sales": FastMCP("sales", mask_error_details=True),  # tools: #10
+        "sales": sales_server(deps.sales),
         "kitchen": FastMCP("kitchen", mask_error_details=True),  # tools: #11
         "secret": secret_server(cfg.roles, deps),
     }
@@ -152,4 +188,5 @@ def default_deps(cfg: Config) -> Deps:
         fernet=Fernet((s.secrets_dir / "fernet_key").read_bytes()),
         secret_dir=s.data_dir / "secret",
         audit_log=s.logs_dir / "audit.log",
+        sales=SalesDB(s.dataset_dir / "Datasets", cfg.app.now),
     )
