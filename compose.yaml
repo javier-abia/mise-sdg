@@ -67,8 +67,8 @@ services:
 
   ingest:
     # One-shot (SPEC §5, §12): runs on `docker compose up` and exits; a rerun is
-    # `docker compose run --rm ingest`. The only service that sees the dataset, read-only. Writes data/ (recipe JSON, encrypted secret, index
-    # state) as the host user, so files on the host stay editable.
+    # `docker compose run --rm ingest`. The only service that sees the dataset,
+    # read-only. Writes data/ (recipe JSON, encrypted secret) as the host user.
     build: .
     image: bakers
     command: ingest

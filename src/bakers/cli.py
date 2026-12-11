@@ -109,9 +109,12 @@ def ingest(
 
 
 def _index(cfg: Config, files: dict[str, tuple[Domain, list[Chunk]]]) -> None:
+    if empty := sorted(s for s, (_, chunks) in files.items() if not chunks):
+        typer.secho(f"no chunks from approved files: {empty}", fg="red", err=True)
+        raise typer.Exit(1)
     qdrant = QdrantClient(url=cfg.settings.qdrant_url)
-    state = cfg.settings.data_dir / "index_state.json"
-    report = sync(qdrant, Embedder(cfg.settings.embed_url), files, state)
+    model = cfg.models["embed"].sha256  # a new embedder reindexes everything
+    report = sync(qdrant, Embedder(cfg.settings.embed_url), files, model)
     typer.echo(f"\nqdrant {cfg.settings.qdrant_url}:")
     for source, n in report.indexed.items():
         typer.echo(f"  {source}: {n} chunks → {files[source][0]}")

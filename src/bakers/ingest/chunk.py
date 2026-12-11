@@ -5,7 +5,8 @@
   the recipe JSON comes from.
 - Other documents: split by heading and packed greedily up to `MAX_TOKENS`; a block
   that is too big on its own is split by line. A table of contents is dropped.
-- A chunk repeating one of its document's chunks is dropped (022 holds its recipe twice).
+- A chunk repeating one of its document's chunks is dropped. A backstop: 022 holds its
+  recipe twice, but `sections()` already reads only the first copy.
 """
 
 import hashlib
@@ -42,8 +43,11 @@ class Chunk(BaseModel):
     domain: Domain
     doc_type: DocType
     product: str | None = None
+    # Recipes: the template section. Documents: the first heading in the chunk.
     section: str | None = None
-    allergens: list[Allergen] = []
+    allergens: list[Allergen] = []  # recipes: "contains"
+    # Recipes: "may contain" and conditional ones. A safety filter checks both lists.
+    may_contain: list[Allergen] = []
     page: int | None = None  # parsers give no page numbers yet
     chunk_index: int
     text: str
@@ -57,6 +61,8 @@ class Chunk(BaseModel):
 def recipe_chunks(source: str, domain: Domain, markdown: str, recipe: Recipe) -> list[Chunk]:
     """One chunk per template section; a section over budget is split by line."""
     title, secs = sections(markdown)
+    a = recipe.allergens
+    may_contain = list(dict.fromkeys([*a.may_contain, *(c.allergen for c in a.conditional)]))
     out = []
     for name in SECTIONS:
         lines, group = [], None
@@ -76,6 +82,7 @@ def recipe_chunks(source: str, domain: Domain, markdown: str, recipe: Recipe) ->
                     product=recipe.product,
                     section=name,
                     allergens=recipe.allergens.contains,
+                    may_contain=may_contain,
                     chunk_index=len(out),
                     text=prefix + piece,
                 )
@@ -86,53 +93,61 @@ def recipe_chunks(source: str, domain: Domain, markdown: str, recipe: Recipe) ->
 _TOC = re.compile(r"(table of )?contents", re.I)
 
 
-def blocks(markdown: str) -> tuple[str, list[tuple[str | None, str]]]:
-    """Title and [(heading, body)] in order. Text before the first heading has heading None.
+def _norm(line: str) -> str:
+    return re.sub(r"^[\s#*\-•●]+|[\s*:.]+$", "", line).lower()
 
-    A table-of-contents block is dropped together with the headings it lists, up to the
-    first heading that repeats one seen inside it (where the real text starts).
+
+def _drop_toc(parts: list[tuple[str | None, str]]) -> list[tuple[str | None, str]]:
+    """Drop a table of contents: from its heading up to the first heading it lists (035).
+
+    If no later heading repeats an entry, it wasn't a TOC (e.g. a "Contents" section of
+    a kit), and nothing is dropped.
     """
-    title, out = "", []
+    start = next((i for i, (h, _) in enumerate(parts) if h and _TOC.fullmatch(h)), None)
+    if start is None:
+        return parts
+    entries: set[str] = set()
+    for end in range(start, len(parts)):
+        h, body = parts[end]
+        if end > start and h and _norm(h) in entries:
+            return parts[:start] + parts[end:]
+        entries |= {_norm(x) for x in [h or "", *body.splitlines()] if x.strip()}
+    return parts
+
+
+def blocks(markdown: str) -> tuple[str, list[tuple[str | None, str]]]:
+    """Title and [(heading, body)] in order, table of contents dropped.
+
+    Text under no heading, or right under the title, has heading None. A heading with no
+    body (035's "Module 1: …") is kept as context for the next one.
+    """
+    title, parts = "", []
     heading: str | None = None
     body: list[str] = []
-    toc: set[str] | None = None  # headings seen inside a TOC, while skipping it
-
-    def flush() -> None:
-        if toc is None and (heading or "\n".join(body).strip()):
-            out.append((heading, "\n".join(body).strip()))
-
-    for line in markdown.splitlines():
+    for line in [*markdown.splitlines(), "#"]:
         if not line.startswith("#"):
             body.append(line)
             continue
-        text = line.lstrip("#").strip().rstrip(":")
-        flush()
-        heading, body = text, []
-        if _TOC.fullmatch(text):
-            toc = set()
-        elif toc is not None:
-            if text in toc:
-                toc = None
-            else:
-                toc.add(text)
-        if line.startswith("# ") and not title and toc is None:
-            title = text
-    flush()
+        if heading or "\n".join(body).strip():
+            parts.append((heading, "\n".join(body).strip()))
+        heading, body = line.lstrip("#").strip().rstrip(":"), []
+        if line.startswith("# ") and not title and not _TOC.fullmatch(heading):
+            title, heading = heading, None
+    parts = _drop_toc(parts)
     if not title:  # 035: the title is the first cell of the table above its TOC
-        first = next((b for h, b in out if h is None), "")
+        first = next((b for h, b in parts if h is None), "")
         cells = [c.strip() for c in first.split("\n", 1)[0].split("|") if c.strip()]
         title = cells[0] if cells else ""
-    # A heading with no body (035's "Module 1: …") is kept as context for the next one.
     merged: list[tuple[str | None, str]] = []
     carry: list[str] = []
-    for h, b in out:
-        if h == title:
-            continue
+    for h, b in parts:
         if h is not None and not b:
             carry.append(h)
             continue
-        merged.append((" / ".join([*carry, h]) if h else h, b))
+        merged.append((" / ".join([*carry, h]) if h else None, b))
         carry = []
+    if carry:
+        merged.append((" / ".join(carry), ""))
     return title, merged
 
 

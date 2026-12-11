@@ -71,6 +71,37 @@ def test_table_of_contents_is_dropped() -> None:
     assert "Hygiene" not in chunks[0].text and "Real text." in chunks[0].text
 
 
+def test_list_toc_ends_at_the_first_heading_it_lists() -> None:
+    md = (
+        "# Policy\n\n## Contents\n\n- Scope\n- Rules\n\n## Scope\n\nAll staff.\n\n"
+        "## Rules\n\nBe kind.\n"
+    )
+    text = "\n".join(c.text for c in _doc(md))
+    assert "All staff." in text and "Be kind." in text and "- Scope" not in text
+
+
+def test_contents_section_that_is_not_a_toc_is_kept() -> None:
+    md = "# Kit\n\n## Contents\n\nOne whisk.\n\n## Use\n\nWhisk well.\n"
+    text = "\n".join(c.text for c in _doc(md))
+    assert "One whisk." in text and "Whisk well." in text
+
+
+def test_text_under_the_title_is_kept() -> None:
+    chunks = _doc("# Leave Policy\n\nEveryone gets 25 days.\n\n## Scope\n\nAll staff.\n")
+    assert chunks[0].text.startswith("Leave Policy — Everyone gets 25 days.")
+    assert chunks[0].section is None
+
+
+def test_recipe_payload_lists_may_contain_and_conditional_allergens() -> None:
+    md = PIE.replace(
+        "- Contains: Wheat (Gluten), Eggs.",
+        "- Contains: Wheat (Gluten).\n- May contain: Nuts.\n"
+        "- If using tahini, it also contains: Sesame.",
+    )
+    c = recipe_chunks("pie.md", "bakery", md, build("pie", md))[0]
+    assert (c.allergens, c.may_contain) == (["gluten"], ["nuts", "sesame"])
+
+
 def test_dedupe_drops_repeats_within_a_document_only() -> None:
     def c(doc_id: str, text: str, i: int) -> Chunk:
         return Chunk(

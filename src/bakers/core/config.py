@@ -134,6 +134,14 @@ class ManifestEntry(_Strict):
 class ManifestFile(_Strict):
     files: dict[str, ManifestEntry]
 
+    @model_validator(mode="after")
+    def _unique_doc_ids(self) -> "ManifestFile":
+        # doc_id is the file stem; two files sharing one would mix up citations.
+        stems = [Path(n).stem for n in self.files]
+        if dupes := sorted({s for s in stems if stems.count(s) > 1}):
+            raise ValueError(f"file names share a stem (doc_id): {dupes}")
+        return self
+
 
 class Config(_Strict):
     settings: Settings

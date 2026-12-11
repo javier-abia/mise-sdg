@@ -1,9 +1,12 @@
 """Indexing (SPEC §5): chunks → bge-m3 dense vectors → one Qdrant collection per domain.
 
-Idempotent. `data/index_state.json` holds one fingerprint per source file: the hash of
-its chunks (text and payload), so a changed file, manifest entry or chunker all count
-as a change. A file is skipped when its fingerprint is unchanged **and** Qdrant still
-holds its points; a file that left the manifest has its points deleted.
+Idempotent, with Qdrant as the only owner of index state. Every point carries its file's
+`index_hash` (the hash of the file's chunks and the embedding model). Each run:
+
+1. In every collection, delete points whose `index_hash` isn't wanted there. That covers
+   a changed file, a file moved to another domain, and a file no longer approved,
+   whatever happened before (crash, wiped volume).
+2. Embed and upsert each file whose points aren't all there. Unchanged files are skipped.
 """
 
 import hashlib
@@ -11,11 +14,9 @@ import json
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import get_args
 
 import httpx
-from pydantic import BaseModel
 from qdrant_client import QdrantClient, models
 
 from bakers.core.config import Domain
@@ -24,24 +25,16 @@ from bakers.ingest.chunk import Chunk
 DOMAINS: tuple[Domain, ...] = get_args(Domain)
 DENSE = "dense"
 DIM = 1024  # bge-m3
-INDEXED_FIELDS = ("doc_type", "product", "section", "allergens")
+INDEXED_FIELDS = (
+    *("doc_type", "product", "section", "allergens", "may_contain"),  # search filters
+    *("source", "index_hash"),  # sync
+)
 _NS = uuid.UUID("5d0f6f2e-7b1e-4c8e-9a51-6b4c1f0e2a10")
 
 
-class FileState(BaseModel):
-    domain: Domain
-    doc_id: str
-    fingerprint: str
-    points: int
-
-
-def fingerprint(chunks: Sequence[Chunk]) -> str:
-    blob = json.dumps([c.model_dump() for c in chunks], sort_keys=True)
+def index_hash(chunks: Sequence[Chunk], model: str) -> str:
+    blob = json.dumps([model, *(c.model_dump() for c in chunks)], sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()
-
-
-def point_id(chunk: Chunk) -> str:
-    return str(uuid.uuid5(_NS, f"{chunk.doc_id}:{chunk.chunk_index}"))
 
 
 class Embedder:
@@ -64,87 +57,58 @@ class Embedder:
 class Report:
     indexed: dict[str, int] = field(default_factory=dict)  # source → points written
     skipped: list[str] = field(default_factory=list)
-    removed: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)  # sources with no points left
 
 
 def ensure_collections(qdrant: QdrantClient) -> None:
     for name in DOMAINS:
-        if qdrant.collection_exists(name):
-            continue
-        qdrant.create_collection(
-            name,
-            vectors_config={DENSE: models.VectorParams(size=DIM, distance=models.Distance.COSINE)},
-        )
-        for f in INDEXED_FIELDS:
+        if not qdrant.collection_exists(name):
+            params = models.VectorParams(size=DIM, distance=models.Distance.COSINE)
+            qdrant.create_collection(name, vectors_config={DENSE: params})
+        for f in INDEXED_FIELDS:  # every run: a no-op when present, repairs a partial create
             qdrant.create_payload_index(name, f, models.PayloadSchemaType.KEYWORD, wait=True)
 
 
-def _doc_filter(doc_id: str) -> models.Filter:
-    return models.Filter(
-        must=[models.FieldCondition(key="doc_id", match=models.MatchValue(value=doc_id))]
-    )
-
-
-def _count(qdrant: QdrantClient, domain: Domain, doc_id: str) -> int:
-    return qdrant.count(domain, count_filter=_doc_filter(doc_id), exact=True).count
-
-
-def _delete(qdrant: QdrantClient, state: FileState) -> None:
-    qdrant.delete(state.domain, points_selector=_doc_filter(state.doc_id), wait=True)
+def _facet(qdrant: QdrantClient, collection: str, key: str) -> dict[str, int]:
+    hits = qdrant.facet(collection, key, limit=100_000, exact=True).hits
+    return {str(h.value): h.count for h in hits}
 
 
 def sync(
     qdrant: QdrantClient,
     embed: Embedder,
     files: dict[str, tuple[Domain, list[Chunk]]],
-    state_path: Path,
+    model: str,
 ) -> Report:
     """Make Qdrant hold exactly `files` (source → domain, chunks). Returns what changed."""
     ensure_collections(qdrant)
-    raw = json.loads(state_path.read_text()) if state_path.is_file() else {}
-    old = {k: FileState.model_validate(v) for k, v in raw.items()}
-    new: dict[str, FileState] = {}
     report = Report()
+    want = {s: (d, cs, index_hash(cs, model)) for s, (d, cs) in files.items()}
+    before: set[str] = set()
 
-    def save() -> None:  # after every file, so a crash loses at most one file's work
-        state_path.parent.mkdir(parents=True, exist_ok=True)
-        merged = {**{k: v for k, v in old.items() if k not in new}, **new}
-        payload = {k: v.model_dump() for k, v in sorted(merged.items())}
-        state_path.write_text(json.dumps(payload, indent=2) + "\n")
+    # Delete first, everywhere: a stale chunk must never outlive its approval.
+    for coll in DOMAINS:
+        before |= set(_facet(qdrant, coll, "source"))
+        keep = [h for d, _, h in want.values() if d == coll]
+        stale = models.Filter(
+            must_not=[models.FieldCondition(key="index_hash", match=models.MatchAny(any=keep))]
+        )
+        qdrant.delete(coll, points_selector=stale if keep else models.Filter(), wait=True)
+    report.removed = sorted(before - set(files))
 
-    for source in sorted(set(old) - set(files)):
-        _delete(qdrant, old.pop(source))
-        report.removed.append(source)
-        save()
-
-    for source, (domain, chunks) in sorted(files.items()):
-        doc_id = chunks[0].doc_id
-        st = FileState(domain=domain, doc_id=doc_id, fingerprint=fingerprint(chunks), points=0)
-        prev = old.get(source)
-        # The fingerprint covers the payload, domain included. The count catches a wiped volume.
-        if (
-            prev
-            and prev.fingerprint == st.fingerprint
-            and _count(qdrant, domain, doc_id) == prev.points
-        ):
-            new[source] = prev
+    for source, (domain, chunks, h) in sorted(want.items()):
+        if _facet(qdrant, domain, "index_hash").get(h) == len(chunks):
             report.skipped.append(source)
             continue
-        if prev:
-            _delete(qdrant, prev)
-        _delete(qdrant, st)  # leftovers from a run that crashed before saving its state
         vectors = embed([c.text for c in chunks])
-        qdrant.upsert(
-            domain,
-            points=[
-                models.PointStruct(id=point_id(c), vector={DENSE: v}, payload=c.model_dump())
-                for c, v in zip(chunks, vectors, strict=True)
-            ],
-            wait=True,
-        )
-        new[source] = st.model_copy(update={"points": len(chunks)})
+        points = [
+            models.PointStruct(
+                id=str(uuid.uuid5(_NS, f"{source}:{c.chunk_index}")),
+                vector={DENSE: v},
+                payload=c.model_dump() | {"index_hash": h},
+            )
+            for c, v in zip(chunks, vectors, strict=True)
+        ]
+        qdrant.upsert(domain, points=points, wait=True)
         report.indexed[source] = len(chunks)
-        save()
-    old.clear()
-    save()
     return report
