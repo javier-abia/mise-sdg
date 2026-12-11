@@ -7,8 +7,9 @@ import typer
 from bakers.core.config import Config, ConfigError, load_config
 from bakers.core.models import ChecksumError, pull_model
 from bakers.core.secrets import init_secrets
-from bakers.ingest.manifest import indexable, write_proposed
+from bakers.ingest.manifest import indexable, is_secret, write_proposed
 from bakers.ingest.parse import discover, parse
+from bakers.ingest.recipe import build, sold_products, write_public, write_secret
 from bakers.ingest.rules import food_vocab, label
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -35,9 +36,14 @@ def _todo(issue: int) -> NoReturn:
 
 @app.command()
 def ingest(ctx: typer.Context) -> None:
-    """Parse, label and index the dataset. For now: parse, label, propose a manifest (#5)."""
+    """Parse, label and index the dataset. For now: label, propose a manifest, recipe JSON."""
     cfg: Config = ctx.obj
-    docs = [parse(p) for p in discover(cfg.settings.dataset_dir / "Datasets")]
+    datasets = cfg.settings.dataset_dir / "Datasets"
+    key_file = cfg.settings.secrets_dir / "fernet_key"
+    if not key_file.is_file():
+        typer.secho(f"{key_file} missing: run `bakers secrets init`", fg="red", err=True)
+        raise typer.Exit(1)
+    docs = [parse(p) for p in discover(datasets)]
     vocab = food_vocab(docs)
     for doc in docs:
         indexed = "index" if indexable(cfg.manifest, doc) is not None else "skip"
@@ -52,6 +58,35 @@ def ingest(ctx: typer.Context) -> None:
     for name, lines in diffs.items():
         for line in lines:
             typer.secho(f"  {name}: {line}", fg="yellow")
+
+    # The secret must be encrypted from the reviewed bytes, or ingest fails (not skips).
+    secret_names = {n for n, e in cfg.manifest.items() if e.secret}
+    found = {d.path.name for d in docs if is_secret(cfg.manifest, d)}
+    if missing := sorted(secret_names - found):
+        typer.secho(f"secret file missing or changed since review: {missing}", fg="red", err=True)
+        raise typer.Exit(1)
+
+    sold = sold_products(datasets / "bakery_sales_data.csv")
+    recipes_dir = cfg.settings.data_dir / "recipes"
+    typer.echo(f"\nrecipe JSON in {recipes_dir}:")
+    for doc in docs:
+        if is_secret(cfg.manifest, doc):
+            recipe = build(doc.doc_id, doc.text, sold)
+            key = key_file.read_bytes()
+            paths = write_secret(cfg.settings.data_dir / "secret", key, recipe, doc.text)
+            # Logs never see the secret's content: names and a count only (SPEC §3).
+            names = ", ".join(p.name for p in paths)
+            typer.echo(f"  {doc.path.name}: encrypted → {names}, {len(recipe.review)} to review")
+            continue
+        text = indexable(cfg.manifest, doc)
+        if text is None or doc.template != "pass":
+            continue
+        recipe = build(doc.doc_id, text, sold)
+        write_public(recipes_dir, recipe)
+        sold_note = f" (sold as {recipe.sold_product})" if recipe.sold_product else ""
+        typer.echo(f"  {doc.doc_id}: {recipe.product}{sold_note}")
+        for line in recipe.review:
+            typer.secho(f"    review: {line}", fg="yellow")
 
 
 @app.command("eval")

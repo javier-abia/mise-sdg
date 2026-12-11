@@ -164,15 +164,18 @@ Don't rely on the `file_0NN` naming pattern (`file_29.docx` breaks it).
 ```json
 {
   "doc_id": "file_002", "product": "Lemon Pie", "sold_product": "Lemon Pie",
-  "ingredients": [{"group": "For the pastry", "qty": 250, "unit": "g", "name": "plain flour", "note": "plus extra for dusting"}],
+  "ingredients": [{"group": "For the pastry", "qty": 250, "qty_max": null, "unit": "g", "name": "plain flour", "note": "plus extra for dusting"}],
   "servings": {"min": 8, "max": 8, "unit": "servings"},
-  "time": {"active_min": 35, "inactive_min": 90},
+  "time": {"active_min": {"min": 35, "max": 35}, "inactive_min": {"min": 90, "max": 90}},
   "utensils": ["Rolling pin"], "steps": ["..."],
   "nutrition": {"calories_kcal": {"min": 350, "max": 450}},
-  "allergens": {"contains": ["gluten", "eggs", "milk"], "may_contain": [], "conditional": [{"allergen": "nuts", "if": "using almond extract"}]}
+  "allergens": {"contains": ["gluten", "eggs", "milk"], "may_contain": [], "conditional": [{"allergen": "nuts", "if": "using almond extract"}]},
+  "review": []
 }
 ```
-- Allergens use the **EU-14** names. Lines that don't parse go to a review list, never to an LLM.
+- Allergens use the **EU-14** names. Lines that don't parse go to the `review` list, never to an LLM.
+- Times are ranges in minutes, because some recipes give one ("4-8 hours").
+- Output: `data/recipes/<doc_id>.json`. The secret recipe goes to `data/secret/recipe.{json,md}.fernet` (key: `secrets/fernet_key`); its plaintext never touches the disk or the logs.
 - `sold_product` links the 6 recipes of products the shop sells to the sales data. Cheesecake has no public recipe: it is the secret one.
 
 ### Chunking and payload

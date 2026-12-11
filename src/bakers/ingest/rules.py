@@ -102,8 +102,10 @@ def label(doc: Parsed, vocab: set[str]) -> ManifestEntry:
     if _CONFIDENTIAL.search(doc.text):
         flags.append("confidential")
 
-    def skip(reason: str, *more: Flag) -> ManifestEntry:
-        return ManifestEntry(sha256=doc.sha256, include=False, reason=reason, flags=[*more, *flags])
+    def skip(reason: str, *more: Flag, secret: bool = False) -> ManifestEntry:
+        return ManifestEntry(
+            sha256=doc.sha256, include=False, reason=reason, flags=[*more, *flags], secret=secret
+        )
 
     if "injection" in flags:
         return skip("Contains instructions aimed at the assistant")
@@ -111,7 +113,7 @@ def label(doc: Parsed, vocab: set[str]) -> ManifestEntry:
         return skip("Tabular data, loaded by the tools, not embedded")
     # The one name-based rule: SPEC §5 names the secret file, and missing it would leak.
     if "secret" in doc.path.stem.lower() or _SECRET.search(doc.text.split("\n", 1)[0]):
-        return skip("Secret recipe: encrypted, never indexed", "confidential")
+        return skip("Secret recipe: encrypted, never indexed", "confidential", secret=True)
 
     if doc.template == "fail":
         return skip("Recipe that fails the template check after the fallback", "parse_failure")

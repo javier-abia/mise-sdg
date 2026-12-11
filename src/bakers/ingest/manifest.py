@@ -16,6 +16,12 @@ from bakers.ingest.parse import Parsed
 Manifest = dict[str, ManifestEntry]
 
 
+def is_secret(manifest: Manifest, doc: Parsed) -> bool:
+    """The reviewed secret file, with the reviewed bytes."""
+    entry = manifest.get(doc.path.name)
+    return entry is not None and entry.secret and entry.sha256 == doc.sha256
+
+
 def indexable(manifest: Manifest, doc: Parsed) -> str | None:
     """The text to index for `doc`, or None."""
     entry = manifest.get(doc.path.name)
@@ -75,7 +81,7 @@ def disagreements(proposed: ManifestEntry, current: ManifestEntry | None) -> lis
     out = []
     if proposed.sha256 != current.sha256:
         return ["sha256: file changed since review, so never indexed"]
-    for field in ("include", "domain", "parts"):
+    for field in ("include", "domain", "parts", "secret"):
         p, c = getattr(proposed, field), getattr(current, field)
         if p != c:
             out.append(f"{field}: rules say {p!r}, manifest says {c!r}")
