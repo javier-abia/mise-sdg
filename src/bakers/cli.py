@@ -127,6 +127,21 @@ def _index(cfg: Config, files: dict[str, tuple[Domain, list[Chunk]]]) -> None:
     )
 
 
+@app.command()
+def mcp(
+    ctx: typer.Context,
+    host: Annotated[str, typer.Option(help="Bind address.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Port.")] = 9000,
+) -> None:
+    """Serve the MCP tools over HTTP: /docs /sales /kitchen /secret."""
+    import uvicorn
+
+    from bakers.mcp.server import build_app, default_deps
+
+    cfg: Config = ctx.obj
+    uvicorn.run(build_app(cfg, default_deps(cfg)), host=host, port=port)
+
+
 @app.command("eval")
 def eval_() -> None:
     """Run the eval set."""
