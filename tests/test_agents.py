@@ -38,7 +38,11 @@ EXPECTED = {
         "kitchen": KITCHEN | {"ask_retrieval"},
     },
 }
-ARGS = {"search_docs": {"query": "lemon"}, "get_sales": {"period": "all"}}
+ARGS = {
+    "search_docs": {"query": "lemon"},
+    "get_sales": {"period": "all"},
+    "get_recipe": {"product": "Lemon Pie"},
+}
 
 
 @dataclass
@@ -120,12 +124,50 @@ def test_budget_ends_in_a_partial_answer(repo_cfg: Config, mcp_url: str) -> None
 
 
 def test_nested_budget_leaves_room_for_every_answer(repo_cfg: Config, mcp_url: str) -> None:
-    """assistant → kitchen → retrieval, each tool-happy: all three still answer in 5."""
-    script = Script(plan=["ask_kitchen", "ask_retrieval", *["search_docs"] * 10])
-    role = repo_cfg.roles["cofounder"]
+    """assistant → kitchen → retrieval, each tool-happy. In 5 requests retrieval would have
+    no room for a search, so it isn't asked; in 6 it is. Every agent that runs answers."""
+    for limit, delegations in [(5, ["kitchen"]), (6, ["kitchen", "retrieval"])]:
+        script = Script(plan=["ask_kitchen", "ask_retrieval", *["search_docs"] * 10])
+        role = repo_cfg.roles["cofounder"]
+        agents = build_agents(repo_cfg, role, FunctionModel(script), mcp_url)
+        tok = token(JWT, "cofounder")
+        answer = asyncio.run(run(agents, "assistant", "q", tok, role.persona, limit))
+        assert answer.partial
+        assert answer.text == "answer"
+        assert answer.delegations == delegations
+        assert len(script.offered) <= limit
+
+
+def test_a_late_delegation_still_leaves_room_to_answer(repo_cfg: Config, mcp_url: str) -> None:
+    """Kitchen spends 3 requests on tools; its delegate can't fit, so it isn't run."""
+    script = Script(plan=["get_recipe", "get_recipe", "get_recipe", "ask_retrieval"])
+    role = repo_cfg.roles["baker"]
     agents = build_agents(repo_cfg, role, FunctionModel(script), mcp_url)
-    answer = asyncio.run(run(agents, "assistant", "q", token(JWT, "cofounder"), role.persona, 5))
-    assert answer.partial
+    answer = asyncio.run(run(agents, "kitchen", "q", token(JWT, "baker"), role.persona, 5))
     assert answer.text == "answer"
-    assert answer.delegations == ["kitchen", "retrieval"]
-    assert len(script.offered) == 5
+    assert answer.partial
+    assert answer.delegations == []
+    assert len(script.offered) <= 5
+
+
+def test_parallel_delegations_stop_when_the_budget_does(repo_cfg: Config, mcp_url: str) -> None:
+    """The model asks three agents at once: those that fit run, the rest are skipped."""
+
+    def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        names = {t.name for t in info.function_tools}
+        calls.append(names)
+        if "ask_sales" in names and len(calls) == 1:
+            asks = ["ask_sales", "ask_kitchen", "ask_retrieval"]
+            return ModelResponse(parts=[ToolCallPart(a, {"question": "q"}) for a in asks])
+        if "get_sales" in names:
+            return ModelResponse(parts=[ToolCallPart("get_sales", {"period": "all"})])
+        return ModelResponse(parts=[TextPart("answer")])
+
+    calls: list[set[str]] = []
+    role = repo_cfg.roles["cofounder"]
+    agents = build_agents(repo_cfg, role, FunctionModel(fn), mcp_url)
+    answer = asyncio.run(run(agents, "assistant", "q", token(JWT, "cofounder"), role.persona, 5))
+    assert answer.text == "answer"
+    assert answer.partial
+    assert answer.delegations == ["sales"]
+    assert len(calls) <= 5

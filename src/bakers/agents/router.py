@@ -1,6 +1,8 @@
 """Router (SPEC §4): question → one of the role's agents, or a fixed refusal. No LLM call.
 
-1. Keyword overrides ("for 12 people", "in grams" → kitchen), in agents.yaml order.
+1. Keyword overrides ("for 12 people", "in grams" → kitchen), in agents.yaml order, for
+   the role's own agents only. A keyword of an agent the role lacks proves nothing ("pay
+   scale" is no recipe), so similarity decides those.
 2. Otherwise bge-m3 cosine similarity to every agent's example questions; an agent scores
    its closest example.
 3. The role's best agent answers if it clears `min_similarity`. If none does but an agent
@@ -53,10 +55,8 @@ class Router:
 
     def route(self, question: str, role: Role) -> Route:
         for name, pattern in self._keywords:
-            if pattern.search(question):
-                if name in role.agents:
-                    return Route(name, "keyword")
-                return Route(None, "refused")
+            if name in role.agents and pattern.search(question):
+                return Route(name, "keyword")
 
         scores = self.scores(question)
         if not scores:

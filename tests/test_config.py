@@ -96,3 +96,17 @@ def test_bad_router_keyword_is_rejected(config_dir: Path) -> None:
     agents.write_text(agents.read_text().replace(r"- \bscale\b", "- '(scale'"))
     with pytest.raises(ConfigError, match="keyword"):
         load_config()
+
+
+def test_duplicate_delegate_is_rejected(config_dir: Path) -> None:
+    agents = config_dir / "agents.yaml"
+    agents.write_text(agents.read_text().replace("[retrieval]", "[retrieval, retrieval]"))
+    with pytest.raises(ConfigError, match="listed twice"):
+        load_config()
+
+
+def test_agent_named_secret_is_rejected(config_dir: Path) -> None:
+    agents = config_dir / "agents.yaml"
+    agents.write_text(agents.read_text().replace("  assistant:", "  secret:"))
+    with pytest.raises(ConfigError, match="'secret'"):
+        load_config()

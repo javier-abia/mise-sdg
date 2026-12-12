@@ -12,5 +12,6 @@ MOUNTS = {"docs": "retrieval", "sales": "sales", "kitchen": "kitchen", "secret":
 
 
 def capabilities(role: Role) -> list[str]:
-    caps = [a for a in role.agents if a in MOUNTS.values()]
+    # `secret` comes from `secret_access` only, never from an agent that happens to share it.
+    caps = [a for a in role.agents if a in MOUNTS.values() and a != "secret"]
     return [*caps, "secret"] if role.secret_access else caps

@@ -7,10 +7,17 @@ so a bad file fails before any work starts.
 import re
 from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -43,9 +50,15 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
+def _unique[T](items: list[T]) -> list[T]:
+    if dupes := sorted({str(i) for i in items if items.count(i) > 1}):
+        raise ValueError(f"listed twice: {dupes}")
+    return items
+
+
 class Role(_Strict):
     collections: list[str]
-    agents: list[str] = Field(min_length=1)
+    agents: Annotated[list[str], AfterValidator(_unique)] = Field(min_length=1)
     default: str
     persona: Path
     secret_access: bool = False
@@ -85,8 +98,10 @@ class AgentSpec(_Strict):
 
     description: str  # the delegate tool's description, for agents that call this one
     prompt: Path
-    mcp: list[Mount] = []
-    delegates: list[str] = []  # agents it may call as tools, if the role has them too
+    mcp: Annotated[list[Mount], AfterValidator(_unique)] = []
+    delegates: Annotated[
+        list[str], AfterValidator(_unique)
+    ] = []  # agents it may call as tools, if the role has them too
     examples: list[str] = []  # router: questions this agent answers
     keywords: list[str] = []  # router: a regex match routes here, before similarity
 
@@ -113,6 +128,8 @@ class AgentsFile(_Strict):
 
     @model_validator(mode="after")
     def _delegation_is_a_dag(self) -> "AgentsFile":
+        if "secret" in self.agents:  # a capability name: only `secret_access` grants it
+            raise ValueError("no agent may be called 'secret'")
         for name, spec in self.agents.items():
             if unknown := sorted(set(spec.delegates) - set(self.agents)):
                 raise ValueError(f"agent {name!r}: unknown delegates {unknown}")

@@ -4,10 +4,15 @@ What a role lacks is never registered, so the model can't call it:
 - MCP mounts: only those in `capabilities(role)` (the MCP server checks the JWT again).
 - Delegates: an agent calls another (`ask_<name>`) only if the role has that agent too.
 
-A question runs as one budget of `max_llm_requests`, shared by every delegation. Each
-agent keeps one request per level above it for the answers on the way back up: once the
-budget left reaches that, its tools are withdrawn, it answers with what it has, and the
-answer is `partial`.
+A question runs as one budget of `max_llm_requests`, shared by every delegation. Every
+agent above the current one still has to answer, so one request per level is kept back:
+- an agent loses its tools when its next request would leave no room for its own answer;
+- a delegate runs only if one tool call, its answer and its caller's answer still fit,
+  else the caller gets a "no budget" note instead. Every agent needs a tool to know
+  anything, so a delegate without room for one would only make an answer up.
+  Delegates run one at a time, so each check sees what the ones before it spent, even
+  when the model asks for several at once.
+Either way the answer is `partial`.
 
 The role's persona goes into the entry agent's instructions only (SPEC §14).
 """
@@ -34,6 +39,7 @@ from bakers.core.config import AgentSpec, Config, Role
 setattr(pydantic_ai, "BANNER_ENABLED", False)  # noqa: B010 (typed Literal[True]); we own output
 
 OUT_OF_STEPS = "I ran out of steps before I could answer. Try a narrower question."
+NO_BUDGET = "Not asked: no steps left. Answer with what you have."
 
 
 @dataclass
@@ -67,14 +73,15 @@ def llm(url: str, max_tokens: int) -> Model:
     return OpenAIChatModel("llm", provider=provider, settings=ModelSettings(max_tokens=max_tokens))
 
 
-async def _budget(ctx: RunContext[Turn], tools: list[ToolDefinition]) -> list[ToolDefinition]:
-    """Withdraw the tools when the run's request limit leaves only room for the answers.
-
-    The request about to start is number `requests + 1`. Each agent above this one still
-    has to answer after it, so `depth` more are kept back.
-    """
+def _room(ctx: RunContext[Turn], needed: int) -> bool:
+    """Whether `needed` more requests fit, after one per agent above this one."""
     limit = ctx.usage_limits.request_limit if ctx.usage_limits else None
-    if tools and limit is not None and ctx.usage.requests + 1 >= limit - ctx.deps.depth:
+    return limit is None or ctx.usage.requests + needed + ctx.deps.depth <= limit
+
+
+async def _budget(ctx: RunContext[Turn], tools: list[ToolDefinition]) -> list[ToolDefinition]:
+    # Offering tools on this request means one more for the answer after the tool call.
+    if tools and not _room(ctx, 2):
         ctx.deps.trace.partial = True
         return []
     return tools
@@ -82,6 +89,10 @@ async def _budget(ctx: RunContext[Turn], tools: list[ToolDefinition]) -> list[To
 
 def _delegate(name: str, spec: AgentSpec, agent: Agent[Turn, str]) -> Tool[Turn]:
     async def ask(ctx: RunContext[Turn], question: str) -> str:
+        # The delegate's tool call and answer, then this agent's answer.
+        if not _room(ctx, 3):
+            ctx.deps.trace.partial = True
+            return NO_BUDGET
         ctx.deps.trace.delegations.append(name)
         deps = replace(ctx.deps, depth=ctx.deps.depth + 1)
         result = await agent.run(
@@ -89,8 +100,7 @@ def _delegate(name: str, spec: AgentSpec, agent: Agent[Turn, str]) -> Tool[Turn]
         )
         return result.output
 
-    # Sequential: delegates share the question's request budget, and two running at once
-    # would each see room for one more request.
+    # Sequential, so each call's budget check sees what the calls before it spent.
     return Tool(
         ask, name=f"ask_{name}", description=spec.description, takes_ctx=True, sequential=True
     )

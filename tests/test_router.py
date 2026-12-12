@@ -44,6 +44,9 @@ def roles(repo_cfg: Config) -> Config:
         ("baker", "revenue last year", Route(None, "refused")),
         ("sales", "revenue last year", Route("sales", "similarity")),
         ("sales", "a recipe for 4 people", Route(None, "refused")),
+        # kitchen's keyword, but sales lacks kitchen and nothing else fits: no refusal.
+        ("sales", "rate it for 4 people", Route("sales", "default")),
+        ("hr", "the policy for 4 people", Route("retrieval", "similarity")),
         ("sales", "something unrelated", Route("sales", "default")),
         ("hr", "the lemon pie recipe", Route(None, "refused")),
         ("cofounder", "revenue last year", Route("sales", "similarity")),
