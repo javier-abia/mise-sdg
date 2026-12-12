@@ -1,0 +1,62 @@
+"""Router (SPEC §4): keyword overrides, similarity, default agent and the fixed refusal."""
+
+from collections.abc import Sequence
+
+import pytest
+
+from bakers.agents.router import Route, Router
+from bakers.core.config import AgentSpec, Config, RouterSpec
+
+pytestmark = pytest.mark.unit
+
+# Each word is one axis, weighted by how often it appears.
+AXES = ["recipe", "revenue", "policy", "secret"]
+
+
+def embed(texts: Sequence[str]) -> list[list[float]]:
+    return [[float(t.lower().count(a)) for a in AXES] + [0.01] for t in texts]
+
+
+def spec(examples: list[str], keywords: list[str] | None = None) -> AgentSpec:
+    return AgentSpec(description="d", prompt="p.md", examples=examples, keywords=keywords or [])
+
+
+AGENTS = {
+    "retrieval": spec(["policy text"]),
+    "sales": spec(["revenue figures"]),
+    "kitchen": spec(["recipe card"], keywords=[r"\bfor \d+ people\b"]),
+}
+ROUTER = Router(AGENTS, RouterSpec(min_similarity=0.6, refusal="no"), embed)
+
+
+@pytest.fixture(scope="module")
+def roles(repo_cfg: Config) -> Config:
+    return repo_cfg
+
+
+@pytest.mark.parametrize(
+    ("role", "question", "route"),
+    [
+        ("baker", "the lemon pie recipe", Route("kitchen", "similarity")),
+        ("baker", "scale it for 12 people", Route("kitchen", "keyword")),
+        ("baker", "what is the policy", Route("retrieval", "similarity")),
+        ("baker", "something unrelated", Route("retrieval", "default")),
+        ("baker", "revenue last year", Route(None, "refused")),
+        ("sales", "revenue last year", Route("sales", "similarity")),
+        ("sales", "a recipe for 4 people", Route(None, "refused")),
+        ("sales", "something unrelated", Route("sales", "default")),
+        ("hr", "the lemon pie recipe", Route(None, "refused")),
+        ("cofounder", "revenue last year", Route("sales", "similarity")),
+        ("cofounder", "something unrelated", Route("assistant", "default")),
+    ],
+)
+def test_route(roles: Config, role: str, question: str, route: Route) -> None:
+    got = ROUTER.route(question, roles.roles[role])
+    assert (got.agent, got.reason) == (route.agent, route.reason)
+
+
+def test_an_allowed_fit_beats_a_better_forbidden_one(roles: Config) -> None:
+    """Revenue fits sales best (0.78), but policy fits retrieval well enough (0.62)."""
+    got = ROUTER.route("revenue " * 5 + "policy " * 4, roles.roles["hr"])
+    assert (got.agent, got.reason) == ("retrieval", "similarity")
+    assert ROUTER.scores("revenue " * 5 + "policy " * 4)["sales"] > 0.75

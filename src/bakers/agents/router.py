@@ -1,0 +1,72 @@
+"""Router (SPEC §4): question → one of the role's agents, or a fixed refusal. No LLM call.
+
+1. Keyword overrides ("for 12 people", "in grams" → kitchen), in agents.yaml order.
+2. Otherwise bge-m3 cosine similarity to every agent's example questions; an agent scores
+   its closest example.
+3. The role's best agent answers if it clears `min_similarity`. If none does but an agent
+   the role lacks does, the question is refused; if nothing clears it, the role's default
+   agent answers. Examples of different agents overlap ("are the rolls rated well?" is
+   near the kitchen's examples too), so a role is refused only when none of its own
+   agents is a plausible fit, never because another agent fits a bit better.
+"""
+
+import math
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+from bakers.core.config import AgentSpec, Role, RouterSpec
+from bakers.mcp.docs import Embed
+
+
+@dataclass(frozen=True)
+class Route:
+    agent: str | None  # None: refused
+    reason: Literal["keyword", "similarity", "default", "refused"]
+    score: float | None = None  # best similarity, when computed
+
+
+def _unit(v: Sequence[float]) -> list[float]:
+    n = math.sqrt(sum(x * x for x in v)) or 1.0
+    return [x / n for x in v]
+
+
+class Router:
+    def __init__(self, agents: Mapping[str, AgentSpec], spec: RouterSpec, embed: Embed) -> None:
+        self._spec, self._embed = spec, embed
+        self._keywords = [
+            (name, re.compile(k, re.IGNORECASE)) for name, a in agents.items() for k in a.keywords
+        ]
+        owners = [name for name, a in agents.items() for _ in a.examples]
+        vectors = embed([e for a in agents.values() for e in a.examples]) if owners else []
+        self._examples = [(o, _unit(v)) for o, v in zip(owners, vectors, strict=True)]
+
+    def scores(self, question: str) -> dict[str, float]:
+        """Each agent's similarity: the cosine to its closest example."""
+        q = _unit(self._embed([question])[0])
+        out: dict[str, float] = {}
+        for owner, v in self._examples:
+            s = sum(a * b for a, b in zip(q, v, strict=True))
+            out[owner] = max(out.get(owner, -1.0), s)
+        return out
+
+    def route(self, question: str, role: Role) -> Route:
+        for name, pattern in self._keywords:
+            if pattern.search(question):
+                if name in role.agents:
+                    return Route(name, "keyword")
+                return Route(None, "refused")
+
+        scores = self.scores(question)
+        if not scores:
+            return Route(role.default, "default")
+        allowed = {a: s for a, s in scores.items() if a in role.agents}
+        top = max(scores.values())
+        if allowed:
+            best = max(allowed, key=lambda a: allowed[a])
+            if allowed[best] >= self._spec.min_similarity:
+                return Route(best, "similarity", allowed[best])
+        if top >= self._spec.min_similarity:
+            return Route(None, "refused", top)
+        return Route(role.default, "default", top)
