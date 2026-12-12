@@ -4,6 +4,7 @@ Everything is validated in `load_config`, which the CLI calls at startup,
 so a bad file fails before any work starts.
 """
 
+import re
 from datetime import date
 from pathlib import Path
 from typing import Literal
@@ -68,8 +69,63 @@ class Flags(_Strict):
 
 class AppFile(_Strict):
     now: date
-    max_llm_requests: int = Field(gt=0)
+    # Per question, across delegations. 2 is the least that lets an agent call a tool and
+    # still answer (the last request never offers tools).
+    max_llm_requests: int = Field(ge=2)
+    max_tokens: int = Field(gt=0)  # per LLM response (SPEC §11 token budget)
     flags: Flags = Flags()
+
+
+# MCP mounts on the server: /docs /sales /kitchen /secret (SPEC §3).
+Mount = Literal["docs", "sales", "kitchen", "secret"]
+
+
+class AgentSpec(_Strict):
+    """One agent (SPEC §4). What it may use is cut down to the asking role in code."""
+
+    description: str  # the delegate tool's description, for agents that call this one
+    prompt: Path
+    mcp: list[Mount] = []
+    delegates: list[str] = []  # agents it may call as tools, if the role has them too
+    examples: list[str] = []  # router: questions this agent answers
+    keywords: list[str] = []  # router: a regex match routes here, before similarity
+
+    @model_validator(mode="after")
+    def _keywords_compile(self) -> "AgentSpec":
+        for k in self.keywords:
+            try:
+                re.compile(k)
+            except re.error as e:
+                raise ValueError(f"keyword {k!r}: {e}") from e
+        return self
+
+
+class RouterSpec(_Strict):
+    # bge-m3 cosine similarity to an agent's closest example; below this the role's
+    # default agent answers, at or above it the best agent does (or the refusal).
+    min_similarity: float = Field(gt=0, lt=1)
+    refusal: str  # fixed text; never names what other roles can see
+
+
+class AgentsFile(_Strict):
+    router: RouterSpec
+    agents: dict[str, AgentSpec] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _delegation_is_a_dag(self) -> "AgentsFile":
+        for name, spec in self.agents.items():
+            if unknown := sorted(set(spec.delegates) - set(self.agents)):
+                raise ValueError(f"agent {name!r}: unknown delegates {unknown}")
+
+        def walk(name: str, path: tuple[str, ...]) -> None:
+            if name in path:
+                raise ValueError(f"delegation cycle: {' → '.join((*path, name))}")
+            for d in self.agents[name].delegates:
+                walk(d, (*path, name))
+
+        for name in self.agents:
+            walk(name, ())
+        return self
 
 
 ModelRole = Literal["llm", "embed", "rerank"]
@@ -146,6 +202,8 @@ class ManifestFile(_Strict):
 class Config(_Strict):
     settings: Settings
     roles: dict[str, Role]
+    agents: dict[str, AgentSpec]
+    router: RouterSpec
     app: AppFile
     models: dict[ModelRole, ModelSpec]
     manifest: dict[str, ManifestEntry]
@@ -167,6 +225,7 @@ def _read_yaml[T: BaseModel](path: Path, model: type[T]) -> T:
 def load_config(settings: Settings | None = None) -> Config:
     settings = settings or Settings()
     roles = _read_yaml(settings.config_dir / "roles.yaml", RolesFile).roles
+    agents_file = _read_yaml(settings.config_dir / "agents.yaml", AgentsFile)
     app = _read_yaml(settings.config_dir / "app.yaml", AppFile)
     models = _read_yaml(settings.config_dir / "models.yaml", ModelsFile).models
     manifest = _read_yaml(settings.config_dir / "manifest.yaml", ManifestFile).files
@@ -174,5 +233,18 @@ def load_config(settings: Settings | None = None) -> Config:
     for name, role in roles.items():
         if not role.persona.is_file():
             raise ConfigError(f"roles.yaml: role {name!r}: persona file {role.persona} not found")
+        if unknown := sorted(set(role.agents) - set(agents_file.agents)):
+            raise ConfigError(f"roles.yaml: role {name!r}: agents not in agents.yaml: {unknown}")
+    for name, spec in agents_file.agents.items():
+        if not spec.prompt.is_file():
+            raise ConfigError(f"agents.yaml: agent {name!r}: prompt file {spec.prompt} not found")
 
-    return Config(settings=settings, roles=roles, app=app, models=models, manifest=manifest)
+    return Config(
+        settings=settings,
+        roles=roles,
+        agents=agents_file.agents,
+        router=agents_file.router,
+        app=app,
+        models=models,
+        manifest=manifest,
+    )

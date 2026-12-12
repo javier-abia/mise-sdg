@@ -1,5 +1,6 @@
 # App behaviour (SPEC §7, §4, §11).
 now: 2025-06-13          # last date in the sales data; "today" for every period
 max_llm_requests: 5      # per question (PydanticAI UsageLimits)
+max_tokens: 300          # per LLM response (SPEC §11 token budget)
 flags:
   answer_cache: false
