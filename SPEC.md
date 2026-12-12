@@ -175,7 +175,7 @@ Don't rely on the `file_0NN` naming pattern (`file_29.docx` breaks it).
 ```
 - Allergens use the **EU-14** names. Lines that don't parse go to the `review` list, never to an LLM.
 - Times are ranges in minutes, because some recipes give one ("4-8 hours").
-- Output: `data/recipes/<doc_id>.json`. The secret recipe goes to `data/secret/recipe.{json,md}.fernet` (key: `secrets/fernet_key`); its plaintext never touches the disk or the logs.
+- Output: `data/recipes/<doc_id>.json`, plus 028's conversion tables in `data/units.json` (§8). The secret recipe goes to `data/secret/recipe.{json,md}.fernet` (key: `secrets/fernet_key`); its plaintext never touches the disk or the logs.
 - `sold_product` links the 6 recipes of products the shop sells to the sales data. Cheesecake has no public recipe: it is the secret one.
 
 ### Chunking and payload
@@ -257,6 +257,12 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 | `scale_recipe(doc_id, servings)` | When the recipe gives a serving range, it scales from the **lower** end and says so |
 | `convert_units(qty, from_unit, to_unit, ingredient?)` | Uses all 3 sheets of 028 (US volume → mL, cup → g for 17 ingredients, oz → g). A cups → grams request for an ingredient outside the table is **refused** |
 | `find_by_allergen(allergen, exclude=True)` | Excluding an allergen drops every recipe that lists it under contains, may contain **or** conditional. The answer names what was dropped and why |
+
+- **Recipes** are read from `data/recipes/` only. Ingest never writes the secret there, so the kitchen can't return or scale it. A recipe is found by title, sold product or `doc_id`; an unknown one gets a `ToolError` listing the titles.
+- **Scaling** multiplies `qty` and `qty_max`. Ingredients with no quantity ("icing sugar, to dust") are named in `note`.
+- **028** is read at ingest into `data/units.json` (the mcp service never sees the dataset), by table headers, not by file name. Only the 1-unit volume rows are used ("1/3 cup = 80 mL" is rounded). 1 oz = 1 lb / 16, so 8 oz gives the sheet's 227 g, not 8 × 28.
+- **Volume ↔ weight** always goes through the cup table. An ingredient matches a row when it holds every word of the row's name ("unsalted butter" → Butter). Two rows left ("almonds": whole or ground) is a `ToolError`; no row is `status: refused`. Each result cites the sheets it used (`file_028 §Cup Conversion`).
+- **Allergens** accept EU-14 names or common words for them ("dairy" → milk, "almonds" → nuts).
 
 ---
 
