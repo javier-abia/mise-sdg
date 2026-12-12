@@ -10,12 +10,15 @@ from cryptography.fernet import Fernet
 from fastmcp.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
 from qdrant_client import QdrantClient
+from test_kitchen import WORKBOOK
 from test_sales import NOW, write_tiny
 
 from bakers.core.config import Config
 from bakers.ingest.chunk import Chunk
 from bakers.ingest.index import DOMAINS, Embedder, sync
 from bakers.ingest.recipe import Recipe, write_secret
+from bakers.kitchen.recipes import Kitchen
+from bakers.kitchen.units import read_units
 from bakers.mcp import server
 from bakers.mcp.server import Deps, build_app
 from bakers.sales.db import SalesDB
@@ -65,6 +68,8 @@ def deps(tmp_path_factory: pytest.TempPathFactory) -> Deps:
     }
     sync(qdrant, FakeEmbedder(), files, "m")
     key = Fernet.generate_key()
+    units = read_units("file_028", WORKBOOK)
+    assert units is not None
     write_secret(tmp / "secret", key, Recipe(doc_id="s", product="Cheesecake"), MARKER)
     return Deps(
         qdrant,
@@ -75,6 +80,8 @@ def deps(tmp_path_factory: pytest.TempPathFactory) -> Deps:
         tmp / "secret",
         tmp / "logs" / "audit.log",
         SalesDB(write_tiny(tmp / "ds"), NOW),
+        Kitchen({"file_002": Recipe(doc_id="file_002", product="Lemon Pie")}),
+        units,
     )
 
 
@@ -166,6 +173,28 @@ def test_mounts_expose_their_tools(url: str) -> None:
     assert tools(url, cofounder, "docs") == ["search_docs"]
     assert tools(url, cofounder, "secret") == ["get_secret_recipe"]
     assert tools(url, cofounder, "sales") == ["get_sales", "get_ratings", "sales_report"]
+    assert tools(url, cofounder, "kitchen") == [
+        "get_recipe",
+        "scale_recipe",
+        "convert_units",
+        "find_by_allergen",
+    ]
+
+
+def test_kitchen_cannot_read_the_secret_recipe(url: str) -> None:
+    """The secret is only in /secret's ciphertext; the kitchen has public recipes only."""
+    baker = token(JWT, "baker")
+    assert (
+        call(url, baker, "kitchen", "get_recipe", {"product": "lemon pie"})["doc_id"] == "file_002"
+    )
+    for name in ("Cheesecake", "s"):
+        with pytest.raises(ToolError, match="no recipe"):
+            call(url, baker, "kitchen", "get_recipe", {"product": name})
+
+
+def test_kitchen_refuses_unknown_cup_weights(url: str) -> None:
+    args = {"qty": 1, "from_unit": "cup", "to_unit": "g", "ingredient": "rice"}
+    assert call(url, token(JWT, "baker"), "kitchen", "convert_units", args)["status"] == "refused"
 
 
 def test_sales_tool_returns_json_and_retries_bad_args(url: str) -> None:

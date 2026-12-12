@@ -14,6 +14,7 @@ from bakers.ingest.manifest import indexable, is_secret, write_proposed
 from bakers.ingest.parse import discover, parse
 from bakers.ingest.recipe import build, sold_products, write_public, write_secret
 from bakers.ingest.rules import food_vocab, label
+from bakers.kitchen.units import UNITS_FILE, read_units
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 models_app = typer.Typer(no_args_is_help=True, help="Local GGUF models.")
@@ -71,6 +72,16 @@ def ingest(
     if missing := sorted(secret_names - found):
         typer.secho(f"secret file missing or changed since review: {missing}", fg="red", err=True)
         raise typer.Exit(1)
+
+    # convert_units reads 028's tables from data/, as the mcp service never sees the dataset.
+    reviewed = [d for d in docs if (e := cfg.manifest.get(d.path.name)) and e.sha256 == d.sha256]
+    units = [u for d in reviewed if (u := read_units(d.doc_id, d.text))]
+    if len(units) != 1:
+        typer.secho(f"expected 1 reviewed unit table workbook, found {len(units)}", fg="red")
+        raise typer.Exit(1)
+    cfg.settings.data_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.settings.data_dir / UNITS_FILE).write_text(units[0].model_dump_json(indent=2) + "\n")
+    typer.echo(f"\nunit tables from {units[0].source} → {cfg.settings.data_dir / UNITS_FILE}")
 
     sold = sold_products(datasets / "bakery_sales_data.csv")
     recipes_dir = cfg.settings.data_dir / "recipes"
