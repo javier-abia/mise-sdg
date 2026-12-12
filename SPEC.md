@@ -114,9 +114,18 @@ Each agent is defined in config (`config/agents.yaml`: system prompt, MCP paths,
 **Router.** It filters to the role's agents first. It then matches the question with bge-m3 against ~5–10 example questions per agent, plus keyword overrides ("for N people", "in grams" → kitchen). There is no LLM call.
 - A confident match to a forbidden agent gets a fixed refusal.
 - A low-confidence match goes to the role's `default` agent.
+- Implementation notes:
+  - An agent's score is its best cosine to one of its examples. Confident means at least `router.min_similarity` (0.6 in `config/agents.yaml`). On bge-m3, off-topic questions (jokes, weather) score ≤ 0.56, and in-scope ones ≥ 0.63 when they reach the right agent.
+  - The role's own best agent answers if it clears the bar, even when a forbidden agent scores higher. Examples overlap ("are the rolls rated well?" sits near kitchen's examples too), so a question is refused only when none of the role's agents fits, and some other agent does.
+  - Keyword overrides apply to the role's own agents only. A forbidden agent's keyword proves nothing ("pay scale" is no recipe), so similarity decides.
+  - A delegate tool is `ask_<agent>`, described by the agent's `description`.
 
 **Limits.**
 - At most **5 LLM requests per question** (PydanticAI `UsageLimits`). When the limit is hit, the agent answers with what it has and `partial: true`.
+  - The budget is shared by every delegation. Every agent above the current one still has to answer, so one request per level is held back.
+  - An agent loses its tools when its next request would leave no room for its own answer.
+  - A delegate runs only if one tool call, its answer and its caller's answer still fit. Otherwise the caller gets a "no steps left" note. With 5 requests, assistant → kitchen fits, but assistant → kitchen → retrieval doesn't.
+  - Delegates run one at a time, so a model asking three agents at once can't overspend.
 - **Final answer = the entry agent's output, with the role's persona in its system prompt.** There is no separate composer call (see §14).
 - **Plan B (documented, not built unless needed):** if the 4B model picks tools badly, replace the entry agents with fixed code plans.
 
@@ -320,12 +329,12 @@ The look is settled in `prototype/mise/`. Copy it, don't redesign it.
 ## 11. Efficiency
 
 ```bash
-llama-server -m <gen>.gguf -ngl 99 -c 2048 --parallel 1 --cache-type-k q8_0 --cache-type-v q8_0 -fa   # llm, GPU
+llama-server -m <gen>.gguf -ngl 99 -c 4096 --parallel 1 --cache-type-k q8_0 --cache-type-v q8_0 -fa   # llm, GPU
 llama-server -m bge-m3-q8_0.gguf --embeddings -ngl 0 -t 2                                            # embed, CPU
 llama-server -m bge-reranker-v2-m3-q8_0.gguf --reranking -ngl 0 -t 2                                 # rerank, CPU
 ```
 
-- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + question, `max_tokens: 300`. That fits in `-c 2048`.
+- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + question, `max_tokens: 300` (`config/app.yaml`). A docs answer fits in 2048, but agent runs don't: a recipe from `get_recipe` is up to ~1.3k tokens, and the secret recipe tool returns JSON plus the full text. So the context is `-c 4096`, which costs ~140 MiB of VRAM (3.37 of 4 GiB used).
 - **KV cache q8_0:** needed to fit next to the desktop's VRAM use.
 - **Prefix caching** (`cache_prompt`, on by default). Prompt order: stable system prompt → chunks sorted by `doc_id` → question.
 - **Answer cache** (behind a flag):
