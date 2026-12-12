@@ -32,6 +32,8 @@ from bakers.core.auth import Identity, verify_token
 from bakers.core.config import Config, DocType, Role
 from bakers.ingest.index import DOMAINS, Embedder
 from bakers.ingest.recipe import SECRET_FILES
+from bakers.kitchen.recipes import AllergenResult, Kitchen, Scaled, load_recipes
+from bakers.kitchen.units import UNITS_FILE, Conversion, UnitTables, convert
 from bakers.mcp.docs import Embed, Rerank, Reranker, SearchResult, Section, search
 from bakers.sales.db import RatingsGroup, SalesDB, SalesGroup
 from bakers.sales.period import Compare
@@ -84,6 +86,8 @@ class Deps:
     secret_dir: Path  # data/secret
     audit_log: Path  # logs/audit.log
     sales: SalesDB
+    kitchen: Kitchen
+    units: UnitTables
 
 
 def docs_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
@@ -140,6 +144,40 @@ def sales_server(db: SalesDB) -> FastMCP:
     return mcp
 
 
+def kitchen_server(kitchen: Kitchen, units: UnitTables) -> FastMCP:
+    """Public recipes only: the secret recipe is never in the kitchen's recipe files."""
+    mcp = FastMCP("kitchen", mask_error_details=True)
+
+    @mcp.tool
+    def get_recipe(product: str) -> dict[str, Any]:
+        """A recipe as JSON: ingredients, servings, times, utensils, steps, nutrition,
+        allergens. `product` is a recipe title, a product the shop sells, or a doc_id."""
+        return json.loads(kitchen.get_recipe(product).dump())
+
+    @mcp.tool
+    def scale_recipe(doc_id: str, servings: float) -> Scaled:
+        """Every ingredient quantity scaled to `servings` (in the recipe's own serving unit).
+        A recipe that gives a range of servings is scaled from the lower end; `note` says so."""
+        return kitchen.scale_recipe(doc_id, servings)
+
+    @mcp.tool
+    def convert_units(
+        qty: float, from_unit: str, to_unit: str, ingredient: str | None = None
+    ) -> Conversion:
+        """Convert a quantity: US volume (tsp, tbsp, fl oz, cup, pint, quart, gallon) and mL/L,
+        oz/lb and g/kg. Volume <-> weight (cups to grams) needs `ingredient` and works only
+        for the ingredients in the conversion table; any other is `refused`."""
+        return convert(units, qty, from_unit, to_unit, ingredient)
+
+    @mcp.tool
+    def find_by_allergen(allergen: str, exclude: bool = True) -> AllergenResult:
+        """Recipes without an allergen (`exclude=True`) or with it. A recipe is dropped if it
+        lists the allergen as contains, may contain or conditional; `matches` says which."""
+        return kitchen.find_by_allergen(allergen, exclude)
+
+    return mcp
+
+
 def secret_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
     mcp = FastMCP("secret", mask_error_details=True)
 
@@ -164,7 +202,7 @@ def build_app(cfg: Config, deps: Deps) -> Starlette:
     servers = {
         "docs": docs_server(cfg.roles, deps),
         "sales": sales_server(deps.sales),
-        "kitchen": FastMCP("kitchen", mask_error_details=True),  # tools: #11
+        "kitchen": kitchen_server(deps.kitchen, deps.units),
         "secret": secret_server(cfg.roles, deps),
     }
     apps = {}
@@ -189,4 +227,6 @@ def default_deps(cfg: Config) -> Deps:
         secret_dir=s.data_dir / "secret",
         audit_log=s.logs_dir / "audit.log",
         sales=SalesDB(s.dataset_dir / "Datasets", cfg.app.now),
+        kitchen=Kitchen(load_recipes(s.data_dir / "recipes")),
+        units=UnitTables.model_validate_json((s.data_dir / UNITS_FILE).read_text()),
     )
