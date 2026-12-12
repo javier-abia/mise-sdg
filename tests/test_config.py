@@ -67,3 +67,46 @@ def test_model_without_pinned_revision_is_rejected(config_dir: Path) -> None:
     models.write_text(text.replace("a06e946bb6b655725eafa393f4a9745d460374c9", "main"))
     with pytest.raises(ConfigError, match=r"models\.llm\.revision"):
         load_config()
+
+
+def test_role_agent_must_exist(config_dir: Path) -> None:
+    roles = config_dir / "roles.yaml"
+    roles.write_text(roles.read_text().replace("agents: [sales]", "agents: [sales, hr_bot]"))
+    with pytest.raises(ConfigError, match="hr_bot"):
+        load_config()
+
+
+def test_missing_agent_prompt_is_rejected(config_dir: Path) -> None:
+    agents = config_dir / "agents.yaml"
+    agents.write_text(agents.read_text().replace("prompts/sales.v1.md", "prompts/nope.md"))
+    with pytest.raises(ConfigError, match=r"nope\.md"):
+        load_config()
+
+
+def test_delegation_cycle_is_rejected(config_dir: Path) -> None:
+    agents = config_dir / "agents.yaml"
+    text = agents.read_text().replace("mcp: [docs]", "mcp: [docs]\n    delegates: [kitchen]")
+    agents.write_text(text)
+    with pytest.raises(ConfigError, match="delegation cycle"):
+        load_config()
+
+
+def test_bad_router_keyword_is_rejected(config_dir: Path) -> None:
+    agents = config_dir / "agents.yaml"
+    agents.write_text(agents.read_text().replace(r"- \bscale\b", "- '(scale'"))
+    with pytest.raises(ConfigError, match="keyword"):
+        load_config()
+
+
+def test_duplicate_delegate_is_rejected(config_dir: Path) -> None:
+    agents = config_dir / "agents.yaml"
+    agents.write_text(agents.read_text().replace("[retrieval]", "[retrieval, retrieval]"))
+    with pytest.raises(ConfigError, match="listed twice"):
+        load_config()
+
+
+def test_agent_named_secret_is_rejected(config_dir: Path) -> None:
+    agents = config_dir / "agents.yaml"
+    agents.write_text(agents.read_text().replace("  assistant:", "  secret:"))
+    with pytest.raises(ConfigError, match="'secret'"):
+        load_config()

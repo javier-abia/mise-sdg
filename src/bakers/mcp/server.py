@@ -28,6 +28,7 @@ from qdrant_client import QdrantClient
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
+from bakers.core.access import MOUNTS, capabilities
 from bakers.core.auth import Identity, verify_token
 from bakers.core.config import Config, DocType, Role
 from bakers.ingest.index import DOMAINS, Embedder
@@ -38,14 +39,7 @@ from bakers.mcp.docs import Embed, Rerank, Reranker, SearchResult, Section, sear
 from bakers.sales.db import RatingsGroup, SalesDB, SalesGroup
 from bakers.sales.period import Compare
 
-# Mount path → the capability a role needs to reach it.
-MOUNTS = {"docs": "retrieval", "sales": "sales", "kitchen": "kitchen", "secret": "secret"}
 MCP_PATH = "/mcp"  # endpoint inside each mount: /docs/mcp, /secret/mcp, …
-
-
-def capabilities(role: Role) -> list[str]:
-    caps = [a for a in role.agents if a in MOUNTS.values()]
-    return [*caps, "secret"] if role.secret_access else caps
 
 
 class RoleVerifier(TokenVerifier):

@@ -1,0 +1,69 @@
+# Agents (SPEC §4). An agent here is reachable only by roles that list it in roles.yaml, and
+# gets only the MCP mounts and delegates that role may use: the rest are never registered.
+# Prompt paths are relative to the repo root.
+router:
+  # bge-m3 cosine similarity to an agent's closest example. Below it, the role's default
+  # agent answers. On bge-m3, off-topic questions (jokes, weather) score <= 0.56 and
+  # in-scope ones >= 0.63 when they pick the right agent.
+  min_similarity: 0.6
+  refusal: "Sorry, I can't help with that. Ask me about something in your area."
+
+agents:
+  retrieval:
+    description: Answers from the bakery's documents (recipes, procedures, policies), with sources.
+    prompt: prompts/retrieval.v1.md
+    mcp: [docs]
+    examples:
+      - What allergens does the lemon pie contain?
+      - How long does the croissant dough need to rest?
+      - What utensils do I need for the red velvet cake?
+      - What is the fire evacuation procedure?
+      - How should raw eggs be stored according to the food safety manual?
+      - What is the dress code for kitchen staff?
+      - How many vacation days do employees get?
+      - What does the virality report recommend?
+
+  sales:
+    description: Sales and customer ratings, computed from the sales data.
+    prompt: prompts/sales.v1.md
+    mcp: [sales]
+    examples:
+      - How much revenue did we make in 2024?
+      - What were the best-selling products last month?
+      - Compare this year's sales with last year.
+      - What is the average rating of the lemonade?
+      - Which product has the worst customer reviews?
+      - How are the brownie reviews this year?
+      - What do customers think of the croissants?
+      - Give me a sales report for 2024.
+      - How did cheesecake sales change quarter on quarter?
+      - What share of orders are paid by card?
+
+  kitchen:
+    description: Recipes as data, scaling to N servings, unit conversions and allergen filters.
+    prompt: prompts/kitchen.v1.md
+    mcp: [kitchen]
+    delegates: [retrieval]
+    examples:
+      - Scale the apple pie for 20 people.
+      - How many grams is one cup of flour?
+      - Convert 8 oz of butter to grams.
+      - Which recipes have no nuts?
+      - List the desserts that are safe for someone with a milk allergy.
+      - Give me the ingredient list for the cinnamon rolls.
+      - How much sugar do I need for 3 lemon pies?
+    keywords:
+      - \bfor \d+ (people|persons|servings|guests)\b
+      - \bin (grams|g|ml|millilit(re|er)s|cups|ounces|oz)\b
+      - \bscale\b
+
+  assistant:
+    description: Connects documents, sales and the kitchen for cross-area questions.
+    prompt: prompts/assistant.v1.md
+    mcp: [secret]
+    delegates: [retrieval, sales, kitchen]
+    examples:
+      - The lemonade has bad ratings; look at its recipe and tell me what to fix.
+      - Which of our best-selling products contain nuts?
+      - What is in the secret cheesecake recipe?
+      - Compare our top product's sales with its recipe cost drivers.
