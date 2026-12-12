@@ -261,8 +261,9 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 - **Recipes** are read from `data/recipes/` only. Ingest never writes the secret there, so the kitchen can't return or scale it. A recipe is found by title, sold product or `doc_id`; an unknown one gets a `ToolError` listing the titles.
 - **Scaling** multiplies `qty` and `qty_max`. Ingredients with no quantity ("icing sugar, to dust") are named in `note`.
 - **028** is read at ingest into `data/units.json` (the mcp service never sees the dataset), by table headers, not by file name. Only the 1-unit volume rows are used ("1/3 cup = 80 mL" is rounded). 1 oz = 1 lb / 16, so 8 oz gives the sheet's 227 g, not 8 × 28.
-- **Volume ↔ weight** always goes through the cup table. An ingredient matches a row when it holds every word of the row's name ("unsalted butter" → Butter). Two rows left ("almonds": whole or ground) is a `ToolError`; no row is `status: refused`. Each result cites the sheets it used (`file_028 §Cup Conversion`).
-- **Allergens** accept EU-14 names or common words for them ("dairy" → milk, "almonds" → nuts).
+- **Volume ↔ weight** always goes through the cup table. An ingredient matches a row only when its words are the row's words plus state words ("unsalted butter" → Butter, "ground almonds" → Almonds (ground)). A different ingredient that shares a word ("peanut butter", "almond extract") gets no row and `status: refused`. Two rows left ("almonds": whole or ground) is a `ToolError`. UK names map to the US rows ("plain flour" → All-Purpose Flour). Each result cites the sheets it used (`file_028 §Cup Conversion`).
+- **Allergens** accept EU-14 names or common words for them ("dairy" → milk, "almonds" → nuts). A recipe whose allergen sentence ingest couldn't place (`review`) is dropped too, as `unreviewed`.
+- `qty` and `servings` must be positive. Results keep 2 decimals, or 3 significant figures below 1.
 
 ---
 
