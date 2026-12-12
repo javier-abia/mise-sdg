@@ -8,6 +8,7 @@
 Metric units (mL, L, g, kg) are definitions, not data, so they live in code.
 """
 
+import math
 import re
 from fractions import Fraction
 from typing import Literal
@@ -128,31 +129,49 @@ def _words(text: str) -> set[str]:
     return {w.removesuffix("s") for w in re.findall(r"[a-z]+", text.lower())}
 
 
+# Words that describe a kind or state of the ingredient, not a different ingredient.
+_STATE = {"unsalted", "salted", "softened", "melted", "cold", "light", "dark", "sifted", "soft"}
+_STATE.add("unsweetened")
+# UK recipe names for rows the US table names differently.
+_SYNONYMS = {"plain flour": "all-purpose flour", "strong white bread flour": "bread flour"}
+
+
 def match_ingredient(name: str, table: list[str]) -> str | None:
     """The table row this ingredient is, or None if it isn't in the table.
 
-    A row matches when the query holds every word of one of its `/` alternatives (minus the
-    parenthesised qualifier): 'unsalted butter' → 'Butter', 'powdered sugar' → 'Icing /
-    Powdered Sugar'. Several matches are narrowed by the qualifier ('ground almonds' →
-    'Almonds (ground/flour)'); if that still leaves more than one, it's a ToolError.
+    Both ways, on words: the query holds every word of one of the row's `/` alternatives,
+    and every other query word is elsewhere in the row ('Icing / Powdered Sugar') or is a
+    state (`_STATE`).
+    'unsalted butter' → 'Butter', 'ground almonds' → 'Almonds (ground/flour)', but
+    'peanut butter' and 'almond extract' match nothing, so they are refused, not guessed.
+    Two rows left ('almonds': whole or ground?) is a ToolError naming them.
     """
-    want = _words(name)
+    text = name.lower()
+    for k, v in _SYNONYMS.items():
+        text = text.replace(k, v)
+    want = _words(text)
     hits = []
     for row in table:
-        base = re.sub(r"\(.*?\)", "", row)
-        if any(_words(alt) and _words(alt) <= want for alt in base.split("/")):
-            hits.append(row)
-    if len(hits) > 1:
-        qualified = [r for r in hits if _words(" ".join(re.findall(r"\((.*?)\)", r))) & want]
-        hits = qualified or hits
+        for alt in re.sub(r"\(.*?\)", "", row).split("/"):
+            core = _words(alt)
+            if core and core <= want and want - core <= _words(row) | _STATE:
+                hits.append(row)
+                break
     if len(hits) > 1:
         raise ToolError(f"{name!r} is ambiguous: one of {', '.join(hits)}")
     return hits[0] if hits else None
 
 
+def tidy(x: float) -> float:
+    """2 decimals, or 3 significant figures below 1, so 1 tsp in gallons isn't 0."""
+    return round(x, 2) if abs(x) >= 1 else float(f"{x:.3g}")
+
+
 def convert(
     t: UnitTables, qty: float, from_unit: str, to_unit: str, ingredient: str | None = None
 ) -> Conversion:
+    if not math.isfinite(qty) or qty <= 0:
+        raise ToolError("qty must be a positive number")
     volume = {**_METRIC_ML, **t.volume_ml}
     weight = {**_METRIC_G, **t.weight_g}
     src, dst = _unit(from_unit), _unit(to_unit)
@@ -170,7 +189,7 @@ def convert(
     if (src in volume) == (dst in volume):  # same kind: one factor
         table = volume if src in volume else weight
         out = qty * table[src] / table[dst]
-        return base.model_copy(update={"qty": round(out, 2), "sources": cite()})
+        return base.model_copy(update={"qty": tidy(out), "sources": cite()})
 
     if not ingredient:
         raise ToolError("converting between volume and weight needs `ingredient`")
@@ -187,4 +206,4 @@ def convert(
     g_per_ml = t.cup_g[row] / volume["cup"]
     ml = qty * volume[src] if src in volume else qty * weight[src] / g_per_ml
     out = ml * g_per_ml / weight[dst] if dst in weight else ml / volume[dst]
-    return base.model_copy(update={"qty": round(out, 2), "ingredient": row, "sources": cite(CUPS)})
+    return base.model_copy(update={"qty": tidy(out), "ingredient": row, "sources": cite(CUPS)})

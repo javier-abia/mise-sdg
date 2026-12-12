@@ -4,6 +4,7 @@ Only `data/recipes/` is read, and ingest never writes the secret recipe there, s
 tools can't reach it: `/secret` stays the one way to read it. Code does all the maths.
 """
 
+import math
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -11,6 +12,7 @@ from fastmcp.exceptions import ToolError
 from pydantic import BaseModel
 
 from bakers.ingest.recipe import Allergen, Ingredient, Recipe, allergens_in
+from bakers.kitchen.units import tidy
 from bakers.mcp.docs import resolve_product
 
 EU14: tuple[Allergen, ...] = get_args(Allergen)
@@ -30,8 +32,9 @@ class Match(BaseModel):
     doc_id: str
     product: str
     allergen: Allergen
-    how: Literal["contains", "may contain", "conditional"]
-    detail: str | None = None  # the condition, for conditional
+    # unreviewed: ingest named it in a sentence it couldn't place, so it is not ruled out
+    how: Literal["contains", "may contain", "conditional", "unreviewed"]
+    detail: str | None = None  # the condition, or the unplaced sentence
 
 
 class AllergenResult(BaseModel):
@@ -66,7 +69,7 @@ class Kitchen:
         return self.find(product).model_copy(update={"review": []})
 
     def scale_recipe(self, doc_id: str, servings: float) -> Scaled:
-        if servings <= 0:
+        if not math.isfinite(servings) or servings <= 0:
             raise ToolError("servings must be positive")
         r = self.find(doc_id)
         if r.servings is None:
@@ -84,7 +87,7 @@ class Kitchen:
             notes.append(f"No quantity given, adjust to taste: {', '.join(fixed)}.")
 
         def scale(q: float | None) -> float | None:
-            return None if q is None else round(q * factor, 2)
+            return None if q is None else tidy(q * factor)
 
         return Scaled(
             doc_id=r.doc_id,
@@ -126,6 +129,17 @@ class Kitchen:
                     )
                     for c in a.conditional
                     if c.allergen == name
+                ]
+                matches += [
+                    Match(
+                        doc_id=r.doc_id,
+                        product=r.product,
+                        allergen=name,
+                        how="unreviewed",
+                        detail=line,
+                    )
+                    for line in r.review
+                    if line.startswith("allergens") and name in allergens_in(line)
                 ]
         hit = {m.doc_id for m in matches}
         recipes = [

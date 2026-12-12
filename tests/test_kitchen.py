@@ -11,6 +11,7 @@ from bakers.ingest.recipe import (
     Ingredient,
     Recipe,
     Servings,
+    parse_allergens,
 )
 from bakers.kitchen.recipes import Kitchen
 from bakers.kitchen.units import UnitTables, convert, read_units
@@ -141,8 +142,9 @@ def test_scale_a_range_from_the_lower_end_and_say_so(kitchen: Kitchen) -> None:
 def test_scale_needs_servings(kitchen: Kitchen) -> None:
     with pytest.raises(ToolError, match="no number of servings"):
         kitchen.scale_recipe("file_019", 4)
-    with pytest.raises(ToolError, match="positive"):
-        kitchen.scale_recipe("file_002", 0)
+    for bad in (0, float("nan")):
+        with pytest.raises(ToolError, match="positive"):
+            kitchen.scale_recipe("file_002", bad)
 
 
 # convert_units ------------------------------------------------------------------------
@@ -178,6 +180,8 @@ def test_same_kind_conversions(
         (2, "cups", "g", "all-purpose flour", "All-Purpose Flour", 250),
         (1, "cup", "grams", "unsalted butter", "Butter", 227),
         (0.5, "cup", "g", "powdered sugar", "Icing / Powdered Sugar", 62.5),
+        (1, "cup", "g", "icing sugar", "Icing / Powdered Sugar", 125),
+        (1, "cup", "g", "plain flour", "All-Purpose Flour", 125),
         (1, "cup", "g", "ground almonds", "Almonds (ground/flour)", 120),
         (250, "g", "cups", "Butter", "Butter", 1.1),
         (2, "tbsp", "oz", "butter", "Butter", 1),
@@ -195,6 +199,25 @@ def test_cups_to_grams_for_an_unknown_ingredient_is_refused(units: UnitTables) -
     c = convert(units, 1, "cup", "g", "rice")
     assert (c.status, c.qty) == ("refused", None)
     assert c.reason and "'rice'" in c.reason and "Butter" in c.reason
+
+
+@pytest.mark.parametrize(
+    "ingredient", ["rice", "peanut butter", "almond extract", "buttermilk", "white chocolate chips"]
+)
+def test_a_different_ingredient_is_refused_not_matched_to_a_row(
+    units: UnitTables, ingredient: str
+) -> None:
+    assert convert(units, 1, "cup", "g", ingredient).status == "refused"
+
+
+def test_small_results_keep_three_significant_figures(units: UnitTables) -> None:
+    assert convert(units, 1, "tsp", "quart").qty == 0.00526
+
+
+@pytest.mark.parametrize("qty", [0, -1, float("nan"), float("inf")])
+def test_qty_must_be_positive(units: UnitTables, qty: float) -> None:
+    with pytest.raises(ToolError, match="positive"):
+        convert(units, qty, "cup", "g", "butter")
 
 
 def test_volume_weight_without_ingredient_or_ambiguous_is_an_error(units: UnitTables) -> None:
@@ -219,6 +242,14 @@ def test_exclude_drops_contains_may_contain_and_conditional(kitchen: Kitchen) ->
         ("Classic Chocolate Brownies", "may contain", None),
         ("Cherry Pie", "conditional", "using almond extract"),
     ]
+
+
+def test_an_allergen_ingest_could_not_place_is_not_ruled_out() -> None:
+    allergens, review = parse_allergens(["Contains: Wheat. Made in a kitchen that handles nuts."])
+    k = Kitchen({"x": recipe("x", "X", allergens=allergens, review=review)})
+    r = k.find_by_allergen("nuts")
+    assert r.recipes == []
+    assert {m.how for m in r.matches} == {"unreviewed"}
 
 
 def test_include_lists_recipes_with_it(kitchen: Kitchen) -> None:
