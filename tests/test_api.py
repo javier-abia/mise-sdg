@@ -5,10 +5,13 @@ Asserts what a client sees: status codes, the SSE events and their order, and th
 
 import asyncio
 import json
+import threading
+import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from conftest import serve
 from fastapi.testclient import TestClient
@@ -22,7 +25,7 @@ from test_mcp import JWT, MARKER, deps  # noqa: F401 (fixture)
 from bakers.agents.router import Route, Router
 from bakers.api.app import Probe, build_app
 from bakers.api.chat import Chat, JsonLines
-from bakers.core.auth import verify_token
+from bakers.core.auth import Identity, issue_token, verify_token
 from bakers.core.config import Config, Role
 from bakers.mcp import server
 from bakers.mcp.server import Deps
@@ -139,6 +142,15 @@ def test_bad_login_is_401(
     assert r.status_code == 401
 
 
+def test_overlong_password_is_rejected_not_a_crash(
+    repo_cfg: Config, mcp_url: str, tmp_path: Path
+) -> None:
+    client = make_client(repo_cfg, mcp_url, Script(), tmp_path / "log")
+    for password in ["x" * 73, "é" * 40]:  # over bcrypt's 72 bytes: by length, by encoding
+        r = client.post("/auth/login", json={"username": "ana", "password": password})
+        assert r.status_code in {401, 422}
+
+
 @pytest.mark.parametrize("auth", [None, "Bearer garbage", "Basic YW5hOmNyb2lzc2FudA=="])
 def test_me_and_chat_need_a_valid_token(
     repo_cfg: Config, mcp_url: str, tmp_path: Path, auth: str | None
@@ -247,6 +259,34 @@ def test_secret_source_is_restricted_and_never_logged(
     assert MARKER not in log.read_text()
 
 
+def test_secret_copied_into_tool_arguments_is_not_logged(
+    repo_cfg: Config, mcp_url: str, tmp_path: Path
+) -> None:
+    """The model may quote what a tool returned in its next call; arguments are untrusted."""
+    log = tmp_path / "api.jsonl"
+    script = Script(
+        [("get_secret_recipe", {})],
+        [("get_sales", {"period": MARKER})],
+        "Done.",
+    )
+    client = make_client(repo_cfg, mcp_url, script, log)
+    sse(client, login(client, "carla"), "q")
+    assert MARKER not in log.read_text()
+    assert json.loads(log.read_text())["tools"][1]["args"] == ["period"]
+
+
+def test_out_of_steps_still_sends_an_answer(repo_cfg: Config, mcp_url: str, tmp_path: Path) -> None:
+    """A model that never stops calling tools hits the request limit: the client still
+    gets the fixed out-of-steps text, not an empty answer."""
+    app = repo_cfg.app.model_copy(update={"max_llm_requests": 2})
+    cfg = repo_cfg.model_copy(update={"app": app})
+    calls = [[("get_ratings", {"period": "2025"})]] * 5
+    client = make_client(cfg, mcp_url, Script(*calls), tmp_path / "log")
+    events = sse(client, login(client, "sam"), "q")
+    assert answer(events)
+    assert dict(events)["done"]["partial"] is True
+
+
 def test_timeout_is_an_error_event(repo_cfg: Config, mcp_url: str, tmp_path: Path) -> None:
     log = tmp_path / "api.jsonl"
     app = repo_cfg.app.model_copy(update={"timeout_s": 0.2})
@@ -255,6 +295,64 @@ def test_timeout_is_an_error_event(repo_cfg: Config, mcp_url: str, tmp_path: Pat
     events = sse(client, login(client, "ana"), "q")
     assert names(events) == ["error"]
     assert json.loads(log.read_text())["outcome"] == "timeout"
+
+
+def test_timeout_with_a_slow_reader_still_ends_in_an_error_event(
+    repo_cfg: Config, mcp_url: str, tmp_path: Path
+) -> None:
+    """The deadline passes while the reader holds the stream between two events."""
+    app = repo_cfg.app.model_copy(update={"timeout_s": 0.5})
+    cfg = repo_cfg.model_copy(update={"app": app})
+    script = Script("a b c d e f g h", delay=0.1)
+    chat = Chat(
+        cfg, FunctionModel(stream_function=script), FixedRouter, JsonLines(tmp_path / "l"), mcp_url
+    )
+
+    async def read() -> list[str]:
+        got = []
+        async for e in chat.stream(
+            "q", Identity("ana", "baker"), issue_token(JWT, Identity("ana", "baker"))
+        ):
+            got.append(e.name)
+            await asyncio.sleep(0.3)
+        return got
+
+    got = asyncio.run(read())
+    assert got[-1] in {"error", "done"}
+
+
+def test_first_question_does_not_block_other_requests(
+    repo_cfg: Config, mcp_url: str, tmp_path: Path
+) -> None:
+    """The router embeds every example on first use; that must not stall the server."""
+
+    def slow_router() -> Router:
+        time.sleep(1.5)
+        return FixedRouter()
+
+    chat = Chat(
+        repo_cfg,
+        FunctionModel(stream_function=Script("hi")),
+        slow_router,
+        JsonLines(tmp_path / "l"),
+        mcp_url,
+    )
+    with serve(build_app(repo_cfg, chat, JWT, [])) as url:
+        tok = issue_token(JWT, Identity("ana", "baker"))
+        first = threading.Thread(
+            target=lambda: httpx.post(
+                f"{url}/chat",
+                json={"question": "q"},
+                headers={"Authorization": f"Bearer {tok}"},
+                timeout=10,
+            )
+        )
+        first.start()
+        time.sleep(0.2)
+        t0 = time.perf_counter()
+        assert httpx.get(f"{url}/health").status_code == 200
+        assert time.perf_counter() - t0 < 0.5
+        first.join()
 
 
 def test_each_question_logs_one_json_line(repo_cfg: Config, mcp_url: str, tmp_path: Path) -> None:
@@ -268,7 +366,7 @@ def test_each_question_logs_one_json_line(repo_cfg: Config, mcp_url: str, tmp_pa
     assert rec["outcome"] == "answer" and rec["agent"] == "sales"
     assert rec["requests"] == 2 and rec["input_tokens"] > 0 and rec["output_tokens"] > 0
     assert rec["total_ms"] >= rec["ttft_ms"] >= 0
-    assert [t["tool"] for t in rec["tools"]] == ["get_ratings"]
+    assert [(t["tool"], t["args"]) for t in rec["tools"]] == [("get_ratings", ["period"])]
     assert "Ratings are mixed" not in line  # the answer stays out of the log
 
 

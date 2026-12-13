@@ -14,7 +14,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from bakers.api.chat import Chat, ChatRequest
 from bakers.core.auth import Identity, issue_token, verify_token
@@ -25,8 +25,8 @@ _DUMMY_HASH = bcrypt.hashpw(b"not-a-user", bcrypt.gensalt())
 
 
 class LoginRequest(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=64)
+    password: str = Field(max_length=72)  # bcrypt's limit, in bytes; ASCII demo passwords
 
 
 class LoginResponse(BaseModel):
@@ -82,7 +82,9 @@ def build_app(cfg: Config, chat: Chat, jwt_secret: bytes, checks: list[Probe]) -
     async def login(body: LoginRequest) -> LoginResponse:
         user = cfg.users.get(body.username)
         hashed = user.password.encode() if user else _DUMMY_HASH
-        ok = await asyncio.to_thread(bcrypt.checkpw, body.password.encode(), hashed)
+        password = body.password.encode()
+        # bcrypt refuses over 72 bytes (multi-byte characters): a wrong password either way.
+        ok = len(password) <= 72 and await asyncio.to_thread(bcrypt.checkpw, password, hashed)
         if not user or not ok:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "wrong username or password")
         return LoginResponse(

@@ -11,13 +11,18 @@
 
 The agent run is a task feeding a queue, so tokens leave as they are generated, and a client
 that goes away cancels the run. Each question writes one JSON line to `logs/api.jsonl`:
-timings, route, tool calls (names and arguments) and token counts. Never tool results or
-the answer, so the secret recipe can't reach the log.
+timings, route, tool calls (names and argument names) and token counts. Never tool results,
+argument values or the answer: the model may copy the secret recipe into any of them.
+
+Known gap: text the entry agent writes before a tool call, in the same response, is
+streamed as part of the answer. Holding it back would mean holding every response until it
+ends; in live runs on Qwen3-4B-Instruct the model has not written such text.
 """
 
 import asyncio
 import json
 import logging
+import threading
 import time
 from collections.abc import AsyncIterable, AsyncIterator, Callable
 from dataclasses import dataclass, field
@@ -105,14 +110,17 @@ class Chat:
     ) -> None:
         self.cfg, self.logs = cfg, logs
         self._make_router, self._router = router, None
+        self._router_lock = threading.Lock()
         self._agents = {
             name: build_agents(cfg, role, model, mcp_url) for name, role in cfg.roles.items()
         }
 
     def router(self) -> Router:
-        if self._router is None:
-            self._router = self._make_router()
-        return self._router
+        """Blocking (the first call embeds every example): call it from a thread."""
+        with self._router_lock:
+            if self._router is None:
+                self._router = self._make_router()
+            return self._router
 
     async def stream(self, question: str, who: Identity, token: str) -> AsyncIterator[Event]:
         r = _Run()
@@ -122,10 +130,12 @@ class Chat:
             "role": who.role,
             "question": question,
         }
+        # The deadline is checked on every wait inside `_answer`, never around a `yield`: a
+        # timeout there would cancel whoever consumes this stream, not the run.
+        deadline = asyncio.get_running_loop().time() + self.cfg.app.timeout_s
         try:
-            async with asyncio.timeout(self.cfg.app.timeout_s):
-                async for event in self._answer(question, who, token, r, record):
-                    yield event
+            async for event in self._answer(question, who, token, r, record, deadline):
+                yield event
         except TimeoutError:
             record["outcome"] = "timeout"
             yield Event("error", {"message": TIMEOUT_MESSAGE})
@@ -140,10 +150,18 @@ class Chat:
             self.logs.write(record)
 
     async def _answer(
-        self, question: str, who: Identity, token: str, r: _Run, record: dict[str, Any]
+        self,
+        question: str,
+        who: Identity,
+        token: str,
+        r: _Run,
+        record: dict[str, Any],
+        deadline: float,
     ) -> AsyncIterator[Event]:
+        loop = asyncio.get_running_loop()
         role = self.cfg.roles[who.role]
-        route = await asyncio.to_thread(self.router().route, question, role)
+        routing = asyncio.to_thread(lambda: self.router().route(question, role))
+        route = await asyncio.wait_for(routing, deadline - loop.time())
         record["route"] = {"agent": route.agent, "reason": route.reason, "score": route.score}
         if route.agent is None:
             record["outcome"] = "refusal"
@@ -178,7 +196,9 @@ class Chat:
 
         task = asyncio.create_task(go(route.agent))
         try:
-            while not isinstance(item := await queue.get(), Answer):
+            while not isinstance(
+                item := await asyncio.wait_for(queue.get(), deadline - loop.time()), Answer
+            ):
                 if isinstance(item, BaseException):
                     raise item
                 yield item
@@ -186,6 +206,8 @@ class Chat:
             task.cancel()  # timeout or client gone: stop spending GPU on it
 
         answer = item
+        if r.first_token is None and answer.text:  # e.g. out of steps: nothing streamed
+            yield Event("token", answer.text)
         # Retrieval answering on its own, with no search that found anything (SPEC §6).
         found_nothing = answer.agent == "retrieval" and "ok" not in r.searches
         if r.sources:
@@ -220,7 +242,7 @@ def _translate(depth: int, e: AgentStreamEvent, r: _Run) -> list[Event]:
                 {
                     "tool": call.tool_name,
                     "depth": depth,
-                    "args": call.args_as_dict(),
+                    "args": sorted(call.args_as_dict()),  # names only: values may quote the secret
                     "at_ms": r.ms(),
                 }
             )
