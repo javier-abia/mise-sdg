@@ -78,6 +78,16 @@ class RolesFile(_Strict):
     roles: dict[str, Role] = Field(min_length=1)
 
 
+class User(_Strict):
+    name: str = Field(min_length=1)
+    role: str
+    password: str = Field(pattern=r"^\$2[aby]\$\d\d\$[./A-Za-z0-9]{53}$")  # bcrypt hash
+
+
+class UsersFile(_Strict):
+    users: dict[str, User] = Field(min_length=1)
+
+
 class Flags(_Strict):
     """Efficiency switches (§11). The baseline is every flag off."""
 
@@ -90,6 +100,7 @@ class AppFile(_Strict):
     # still answer (the last request never offers tools).
     max_llm_requests: int = Field(ge=2)
     max_tokens: int = Field(gt=0)  # per LLM response (SPEC §11 token budget)
+    timeout_s: float = Field(gt=0)  # per /chat question (SPEC §9)
     flags: Flags = Flags()
 
 
@@ -225,6 +236,7 @@ class Config(_Strict):
     roles: dict[str, Role]
     agents: dict[str, AgentSpec]
     router: RouterSpec
+    users: dict[str, User]
     app: AppFile
     models: dict[ModelRole, ModelSpec]
     manifest: dict[str, ManifestEntry]
@@ -247,6 +259,7 @@ def load_config(settings: Settings | None = None) -> Config:
     settings = settings or Settings()
     roles = _read_yaml(settings.config_dir / "roles.yaml", RolesFile).roles
     agents_file = _read_yaml(settings.config_dir / "agents.yaml", AgentsFile)
+    users = _read_yaml(settings.config_dir / "users.yaml", UsersFile).users
     app = _read_yaml(settings.config_dir / "app.yaml", AppFile)
     models = _read_yaml(settings.config_dir / "models.yaml", ModelsFile).models
     manifest = _read_yaml(settings.config_dir / "manifest.yaml", ManifestFile).files
@@ -270,6 +283,9 @@ def load_config(settings: Settings | None = None) -> Config:
                 f"roles.yaml: role {name!r}: route: false, but its default agent "
                 f"{role.default!r} can't reach {sorted(unreached)}"
             )
+    for name, user in users.items():
+        if user.role not in roles:
+            raise ConfigError(f"users.yaml: user {name!r}: unknown role {user.role!r}")
     for name, spec in agents_file.agents.items():
         if not spec.prompt.is_file():
             raise ConfigError(f"agents.yaml: agent {name!r}: prompt file {spec.prompt} not found")
@@ -279,6 +295,7 @@ def load_config(settings: Settings | None = None) -> Config:
         roles=roles,
         agents=agents_file.agents,
         router=agents_file.router,
+        users=users,
         app=app,
         models=models,
         manifest=manifest,

@@ -154,6 +154,20 @@ def mcp(
 
 
 @app.command()
+def api(
+    ctx: typer.Context,
+    host: Annotated[str, typer.Option(help="Bind address.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Port.")] = 8000,
+) -> None:
+    """Serve the HTTP API: /auth/login, /me, /chat (SSE), /health, /ready."""
+    import uvicorn
+
+    from bakers.api.app import default_app
+
+    uvicorn.run(default_app(ctx.obj), host=host, port=port)
+
+
+@app.command()
 def ask(
     ctx: typer.Context,
     question: str,

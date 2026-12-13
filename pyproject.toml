@@ -4,8 +4,10 @@ version = "0.1.0"
 description = "Role-aware RAG + agents assistant for a bakery (SDG technical test)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "bcrypt>=5.1.0",
     "cryptography>=51.0.1",
     "duckdb>=2.0.1",
+    "fastapi>=0.168.0",
     "fastmcp>=4.2.8",
     "firecrawl-anydoc>=0.2.5",
     "httpx>=0.29.0",
