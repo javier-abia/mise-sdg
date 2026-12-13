@@ -18,6 +18,9 @@ from bakers.mcp.docs import resolve_product
 EU14: tuple[Allergen, ...] = get_args(Allergen)
 
 
+NO_RECIPE = "no recipe for"  # starts the lookup-miss error; the API reads it as not_found
+
+
 class Scaled(BaseModel):
     doc_id: str
     product: str
@@ -63,7 +66,7 @@ class Kitchen:
             return by_name[resolve_product(name, list(by_name))]
         except ToolError:
             titles = ", ".join(sorted(r.product for r in self.recipes.values()))
-            raise ToolError(f"no recipe for {name!r}. Recipes: {titles}") from None
+            raise ToolError(f"{NO_RECIPE} {name!r}. Recipes: {titles}") from None
 
     def get_recipe(self, product: str) -> Recipe:
         return self.find(product).model_copy(update={"review": []})
