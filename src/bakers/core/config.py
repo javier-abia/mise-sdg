@@ -62,7 +62,8 @@ class Role(_Strict):
     default: str
     persona: Path
     secret_access: bool = False
-    # False: every question starts at `default`, which must reach the role's other agents;
+    # False: every question starts at `default`, which must reach the role's other agents
+    # (as delegates, or through their MCP mounts);
     # the router only decides whether to refuse (SPEC §4).
     route: bool = True
 
@@ -255,7 +256,15 @@ def load_config(settings: Settings | None = None) -> Config:
             raise ConfigError(f"roles.yaml: role {name!r}: persona file {role.persona} not found")
         if unknown := sorted(set(role.agents) - set(agents_file.agents)):
             raise ConfigError(f"roles.yaml: role {name!r}: agents not in agents.yaml: {unknown}")
-        unreached = set(role.agents) - {role.default, *agents_file.agents[role.default].delegates}
+        # An agent is reached through a delegate, or by having every MCP mount it has.
+        entry = agents_file.agents[role.default]
+        unreached = {
+            a
+            for a in role.agents
+            if a != role.default
+            and a not in entry.delegates
+            and not set(agents_file.agents[a].mcp) <= set(entry.mcp)
+        }
         if not role.route and unreached:
             raise ConfigError(
                 f"roles.yaml: role {name!r}: route: false, but its default agent "

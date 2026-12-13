@@ -108,7 +108,7 @@ Each agent is defined in config (`config/agents.yaml`: system prompt, MCP paths,
 | retrieval (AGT-02) | baker, hr, co-founder | `/docs`: `search_docs` | See §6 |
 | sales (AGT-03) | sales, co-founder | `/sales`: `get_sales`, `get_ratings`, `sales_report` | See §7 |
 | kitchen (AGT-04, custom) | baker, co-founder | `/kitchen`: `get_recipe`, `scale_recipe`, `convert_units`, `find_by_allergen`; may delegate to retrieval | All the maths happens in the tools |
-| assistant | co-founder (entry agent) | retrieval, sales and kitchen as tools; `/secret`: `get_secret_recipe` | Cross-area questions ("Lemonade ratings + its recipe: what should we fix?") |
+| assistant | co-founder (entry agent) | `/sales` and `/kitchen` tools directly; retrieval as a tool (`ask_retrieval`); `/secret`: `get_secret_recipe` | Cross-area questions ("Lemonade ratings + its recipe: what should we fix?"). Asking the sales and kitchen agents cost 2 requests each, so cross-area answers ran out of budget; retrieval stays a delegate for its citation rules |
 | ingestion (offline) | nobody (ETL only) | in-process, read-only (§5) | Not on MCP. No chat role can reach it |
 
 **Router.** It filters to the role's agents first. It then matches the question with bge-m3 against ~5–10 example questions per agent, plus keyword overrides ("for N people", "in grams" → kitchen). There is no LLM call.
@@ -125,7 +125,7 @@ Each agent is defined in config (`config/agents.yaml`: system prompt, MCP paths,
 - At most **5 LLM requests per question** (PydanticAI `UsageLimits`). When the limit is hit, the agent answers with what it has and `partial: true`.
   - The budget is shared by every delegation. Every agent above the current one still has to answer, so one request per level is held back.
   - An agent loses its tools when its next request would leave no room for its own answer.
-  - A delegate runs only if one tool call, its answer and its caller's answer still fit. Otherwise the caller gets a "no steps left" note. With 5 requests, assistant → kitchen fits, but assistant → kitchen → retrieval doesn't.
+  - A delegate runs only if one tool call, its answer and its caller's answer still fit. Otherwise the caller gets a "no steps left" note. With 5 requests, one level of delegation fits (kitchen → retrieval), but two levels don't.
   - Delegates run one at a time, so a model asking three agents at once can't overspend.
 - **Final answer = the entry agent's output, with the role's persona in its system prompt.** There is no separate composer call (see §14).
 - **Plan B (documented, not built unless needed):** if the 4B model picks tools badly, replace the entry agents with fixed code plans.

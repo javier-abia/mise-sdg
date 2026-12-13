@@ -32,7 +32,7 @@ EXPECTED = {
     "sales": {"sales": SALES},
     "hr": {"retrieval": DOCS},
     "cofounder": {
-        "assistant": {"get_secret_recipe", "ask_retrieval", "ask_sales", "ask_kitchen"},
+        "assistant": SALES | KITCHEN | {"get_secret_recipe", "ask_retrieval"},
         "retrieval": DOCS,
         "sales": SALES,
         "kitchen": KITCHEN | {"ask_retrieval"},
@@ -66,6 +66,16 @@ class Script:
 
 
 @pytest.fixture(scope="module")
+def chain_cfg(repo_cfg: Config) -> Config:
+    """The repo config, but the assistant only delegates (assistant → kitchen → retrieval):
+    the deepest chain the budget code has to handle."""
+    assistant = repo_cfg.agents["assistant"].model_copy(
+        update={"mcp": ["secret"], "delegates": ["retrieval", "sales", "kitchen"]}
+    )
+    return repo_cfg.model_copy(update={"agents": {**repo_cfg.agents, "assistant": assistant}})
+
+
+@pytest.fixture(scope="module")
 def mcp_url(repo_cfg: Config, deps: Deps) -> Iterator[str]:  # noqa: F811
     with serve(build_app(repo_cfg, deps)) as u:
         yield u
@@ -88,12 +98,14 @@ def test_role_gets_only_its_agents_and_tools(repo_cfg: Config, mcp_url: str, rol
 
 
 def test_delegation_runs_the_delegate_with_the_callers_token(
-    repo_cfg: Config, mcp_url: str
+    chain_cfg: Config, mcp_url: str
 ) -> None:
     script = Script(plan=["ask_sales", "get_sales"])
-    agents = build_agents(repo_cfg, repo_cfg.roles["cofounder"], FunctionModel(script), mcp_url)
+    agents = build_agents(chain_cfg, chain_cfg.roles["cofounder"], FunctionModel(script), mcp_url)
     tok = token(JWT, "cofounder")
-    answer = asyncio.run(run(agents, "assistant", "q", tok, repo_cfg.roles["cofounder"].persona, 5))
+    answer = asyncio.run(
+        run(agents, "assistant", "q", tok, chain_cfg.roles["cofounder"].persona, 5)
+    )
     assert answer == Answer("answer", "assistant", partial=False, delegations=["sales"])
     # assistant → ask_sales; sales → get_sales (over MCP); sales answers; assistant answers.
     assert len(script.offered) == 4
@@ -123,13 +135,13 @@ def test_budget_ends_in_a_partial_answer(repo_cfg: Config, mcp_url: str) -> None
     assert script.offered[-1] == set()
 
 
-def test_nested_budget_leaves_room_for_every_answer(repo_cfg: Config, mcp_url: str) -> None:
+def test_nested_budget_leaves_room_for_every_answer(chain_cfg: Config, mcp_url: str) -> None:
     """assistant → kitchen → retrieval, each tool-happy. In 5 requests retrieval would have
     no room for a search, so it isn't asked; in 6 it is. Every agent that runs answers."""
     for limit, delegations in [(5, ["kitchen"]), (6, ["kitchen", "retrieval"])]:
         script = Script(plan=["ask_kitchen", "ask_retrieval", *["search_docs"] * 10])
-        role = repo_cfg.roles["cofounder"]
-        agents = build_agents(repo_cfg, role, FunctionModel(script), mcp_url)
+        role = chain_cfg.roles["cofounder"]
+        agents = build_agents(chain_cfg, role, FunctionModel(script), mcp_url)
         tok = token(JWT, "cofounder")
         answer = asyncio.run(run(agents, "assistant", "q", tok, role.persona, limit))
         assert answer.partial
@@ -150,7 +162,7 @@ def test_a_late_delegation_still_leaves_room_to_answer(repo_cfg: Config, mcp_url
     assert len(script.offered) <= 5
 
 
-def test_parallel_delegations_stop_when_the_budget_does(repo_cfg: Config, mcp_url: str) -> None:
+def test_parallel_delegations_stop_when_the_budget_does(chain_cfg: Config, mcp_url: str) -> None:
     """The model asks three agents at once: those that fit run, the rest are skipped."""
 
     def fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -164,10 +176,20 @@ def test_parallel_delegations_stop_when_the_budget_does(repo_cfg: Config, mcp_ur
         return ModelResponse(parts=[TextPart("answer")])
 
     calls: list[set[str]] = []
-    role = repo_cfg.roles["cofounder"]
-    agents = build_agents(repo_cfg, role, FunctionModel(fn), mcp_url)
+    role = chain_cfg.roles["cofounder"]
+    agents = build_agents(chain_cfg, role, FunctionModel(fn), mcp_url)
     answer = asyncio.run(run(agents, "assistant", "q", token(JWT, "cofounder"), role.persona, 5))
     assert answer.text == "answer"
     assert answer.partial
     assert answer.delegations == ["sales"]
     assert len(calls) <= 5
+
+
+def test_assistant_calls_sales_and_kitchen_tools_itself(repo_cfg: Config, mcp_url: str) -> None:
+    """A cross-area question costs one request per tool round, not a delegate run each."""
+    script = Script(plan=["get_sales", "get_recipe"])
+    role = repo_cfg.roles["cofounder"]
+    agents = build_agents(repo_cfg, role, FunctionModel(script), mcp_url)
+    answer = asyncio.run(run(agents, "assistant", "q", token(JWT, "cofounder"), role.persona, 5))
+    assert answer == Answer("answer", "assistant", partial=False, delegations=[])
+    assert len(script.offered) == 3

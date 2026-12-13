@@ -59,9 +59,12 @@ agents:
 
   assistant:
     description: Connects documents, sales and the kitchen for cross-area questions.
-    prompt: prompts/assistant.v1.md
-    mcp: [secret]
-    delegates: [retrieval, sales, kitchen]
+    prompt: prompts/assistant.v2.md
+    # Sales and kitchen tools directly: asking their agents cost 2 requests each, and the
+    # 5-request budget cut cross-area answers short. Documents stay a delegate, for the
+    # retrieval agent's citation rules.
+    mcp: [sales, kitchen, secret]
+    delegates: [retrieval]
     examples:
       - The lemonade has bad ratings; look at its recipe and tell me what to fix.
       - Which of our best-selling products contain nuts?
