@@ -111,6 +111,8 @@ Each agent is defined in config (`config/agents.yaml`: system prompt, MCP paths,
 | assistant | co-founder (entry agent) | `/sales` and `/kitchen` tools directly; retrieval as a tool (`ask_retrieval`); `/secret`: `get_secret_recipe` | Cross-area questions ("Lemonade ratings + its recipe: what should we fix?"). Asking the sales and kitchen agents cost 2 requests each, so cross-area answers ran out of budget; retrieval stays a delegate for its citation rules |
 | ingestion (offline) | nobody (ETL only) | in-process, read-only (§5) | Not on MCP. No chat role can reach it |
 
+**Why agents.** An agent is one area: a focused prompt and the fewest tools. Roles are built from agents. An agent asks another only when the other does reasoning it shouldn't repeat, or keeps bulky text out of its context. Today only retrieval qualifies (its chunks and citation rules). Where a tool only returns data, the caller uses the MCP tool directly. A/B on Qwen3-4B: each delegation cost ~2 requests and 10–15 s, and cut cross-area answers short. Full reasoning in the design notes.
+
 **Router.** It filters to the role's agents first. It then matches the question with bge-m3 against ~5–10 example questions per agent, plus keyword overrides ("for N people", "in grams" → kitchen). There is no LLM call.
 - A confident match to a forbidden agent gets a fixed refusal.
 - A low-confidence match goes to the role's `default` agent.
