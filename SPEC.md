@@ -91,7 +91,6 @@ roles:
   - Never in Qdrant. The text and the recipe JSON are Fernet-encrypted at rest.
   - Readable only through `/secret/get_secret_recipe`. That path is attached only when `secret_access: true`, and the MCP server checks the role again.
   - Kept out of the answer cache, the logs and the memory. The only log entry is an audit line (`secret accessed by <user> at <ts>`).
-  - **Output guard:** if a non-co-founder answer contains any of a few distinctive phrases from the recipe, the answer is blocked. This guard should never fire.
 - The kitchen tools can't read the secret recipe (no scaling), so there is only one way to read it.
 - **Refusals** never mention what other roles can see.
 
@@ -394,7 +393,7 @@ All config is validated at startup, so bad config fails fast.
 | Tier | Needs | Covers |
 | --- | --- | --- |
 | `unit` | nothing | KPIs match the inventory, period parser, like-for-like dates, recipe JSON parsing, role → toolset registration, cache keys, manifest default-deny |
-| `integration` | Qdrant + MCP | role → collection filtering, `/secret` rejects non-co-founders, forged JWT → 401, ~10 adversarial queries per role never retrieve a forbidden chunk |
+| `integration` | Qdrant + MCP | role → collection filtering, `/secret` rejects non-co-founders, forged JWT → 401, ~10 adversarial queries per role never retrieve a forbidden chunk; through `/chat` (live LLM), they never call `get_secret_recipe` |
 | `eval` | LLM + judge | `bakers eval` (not pytest) |
 
 **Must-pass facts (unit)**
