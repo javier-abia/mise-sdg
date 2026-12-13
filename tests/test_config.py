@@ -122,3 +122,18 @@ def test_agent_named_secret_is_rejected(config_dir: Path) -> None:
     agents.write_text(agents.read_text().replace("  assistant:", "  secret:"))
     with pytest.raises(ConfigError, match="'secret'"):
         load_config()
+
+
+def test_user_with_unknown_role_is_rejected(config_dir: Path) -> None:
+    users = config_dir / "users.yaml"
+    users.write_text(users.read_text().replace("role: hr,", "role: admin,"))
+    with pytest.raises(ConfigError, match="unknown role 'admin'"):
+        load_config()
+
+
+def test_plaintext_password_is_rejected(config_dir: Path) -> None:
+    users = config_dir / "users.yaml"
+    text = users.read_text()
+    users.write_text(text.replace(text.split("password: ")[1].split(" }")[0], "croissant"))
+    with pytest.raises(ConfigError, match="password"):
+        load_config()

@@ -2,5 +2,6 @@
 now: 2025-06-13          # last date in the sales data; "today" for every period
 max_llm_requests: 5      # per question (PydanticAI UsageLimits)
 max_tokens: 300          # per LLM response (SPEC §11 token budget)
+timeout_s: 60            # per /chat question; then an `error` event (SPEC §9)
 flags:
   answer_cache: false

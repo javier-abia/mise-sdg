@@ -1,0 +1,8 @@
+# Demo users (SPEC §3). The role comes only from here, through the signed JWT.
+# Passwords are bcrypt hashes. The plaintext is shown on the login page, as this is a demo:
+#   ana / croissant · sam / receipts · helen / rota · carla / cheesecake
+users:
+  ana:   { name: Ana,   role: baker,     password: $2b$12$snrv7fOyXvDKjrmGUtPm4OMVhfw37EVQ.LzQ.AtuvcWcUrIUueyyy }
+  sam:   { name: Sam,   role: sales,     password: $2b$12$yRZhSxcLpYWIM6SEB1TPhuYnwQumr2ZhUWpX9c.dn.nou8Qp05Rl. }
+  helen: { name: Helen, role: hr,        password: $2b$12$In94.F0zmund3j1D1K7uoex9d4GOXtHTb9NUtiDoYE3Un6Xo3n/Jq }
+  carla: { name: Carla, role: cofounder, password: $2b$12$e08BQvrZGj0n9Kp/m.H18earOz8GFrCJrCWFyB30UC8mAxEbEfsXC }
