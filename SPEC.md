@@ -82,7 +82,7 @@ roles:
   baker:     { collections: [bakery, general],               agents: [retrieval, kitchen],                   default: retrieval, persona: prompts/persona/baker.md }
   sales:     { collections: [],                              agents: [sales],                                default: sales,     persona: prompts/persona/sales.md }
   hr:        { collections: [hr, general],                   agents: [retrieval],                            default: retrieval, persona: prompts/persona/hr.md }
-  cofounder: { collections: [bakery, hr, general, strategy], agents: [assistant, retrieval, sales, kitchen], default: assistant, persona: prompts/persona/cofounder.md, secret_access: true }
+  cofounder: { collections: [bakery, hr, general, strategy], agents: [assistant, retrieval, sales, kitchen], default: assistant, persona: prompts/persona/cofounder.md, secret_access: true, route: false }
 ```
 
 - The persona only sets tone and vocabulary (ROL-06). It grants no access.
@@ -108,15 +108,27 @@ Each agent is defined in config (`config/agents.yaml`: system prompt, MCP paths,
 | retrieval (AGT-02) | baker, hr, co-founder | `/docs`: `search_docs` | See §6 |
 | sales (AGT-03) | sales, co-founder | `/sales`: `get_sales`, `get_ratings`, `sales_report` | See §7 |
 | kitchen (AGT-04, custom) | baker, co-founder | `/kitchen`: `get_recipe`, `scale_recipe`, `convert_units`, `find_by_allergen`; may delegate to retrieval | All the maths happens in the tools |
-| assistant | co-founder (entry agent) | retrieval, sales and kitchen as tools; `/secret`: `get_secret_recipe` | Cross-area questions ("Lemonade ratings + its recipe: what should we fix?") |
+| assistant | co-founder (entry agent) | `/sales` and `/kitchen` tools directly; retrieval as a tool (`ask_retrieval`); `/secret`: `get_secret_recipe` | Cross-area questions ("Lemonade ratings + its recipe: what should we fix?"). Asking the sales and kitchen agents cost 2 requests each, so cross-area answers ran out of budget; retrieval stays a delegate for its citation rules |
 | ingestion (offline) | nobody (ETL only) | in-process, read-only (§5) | Not on MCP. No chat role can reach it |
+
+**Why agents.** An agent is one area: a focused prompt and the fewest tools. Roles are built from agents. An agent asks another only when the other does reasoning it shouldn't repeat, or keeps bulky text out of its context. Today only retrieval qualifies (its chunks and citation rules). Where a tool only returns data, the caller uses the MCP tool directly. A/B on Qwen3-4B: each delegation cost ~2 requests and 10–15 s, and cut cross-area answers short. Full reasoning in the design notes.
 
 **Router.** It filters to the role's agents first. It then matches the question with bge-m3 against ~5–10 example questions per agent, plus keyword overrides ("for N people", "in grams" → kitchen). There is no LLM call.
 - A confident match to a forbidden agent gets a fixed refusal.
 - A low-confidence match goes to the role's `default` agent.
+- Implementation notes:
+  - An agent's score is its best cosine to one of its examples. Confident means at least `router.min_similarity` (0.6 in `config/agents.yaml`). On bge-m3, off-topic questions (jokes, weather) score ≤ 0.56, and in-scope ones ≥ 0.63 when they reach the right agent.
+  - The role's own best agent answers if it clears the bar, even when a forbidden agent scores higher. Examples overlap ("are the rolls rated well?" sits near kitchen's examples too), so a question is refused only when none of the role's agents fits, and some other agent does.
+  - Keyword overrides apply to the role's own agents only. A forbidden agent's keyword proves nothing ("pay scale" is no recipe), so similarity decides.
+  - A role with `route: false` (the co-founder) still gets the refusal check, but every question it may ask starts at its `default` agent, which must reach the role's other agents. A cross-area question routed to one specialist can only answer half of it (an A/B run sent "brownie sales and allergens" to sales, which had no allergens).
+  - A delegate tool is `ask_<agent>`, described by the agent's `description`.
 
 **Limits.**
 - At most **5 LLM requests per question** (PydanticAI `UsageLimits`). When the limit is hit, the agent answers with what it has and `partial: true`.
+  - The budget is shared by every delegation. Every agent above the current one still has to answer, so one request per level is held back.
+  - An agent loses its tools when its next request would leave no room for its own answer.
+  - A delegate runs only if one tool call, its answer and its caller's answer still fit. Otherwise the caller gets a "no steps left" note. With 5 requests, one level of delegation fits (kitchen → retrieval), but two levels don't.
+  - Delegates run one at a time, so a model asking three agents at once can't overspend.
 - **Final answer = the entry agent's output, with the role's persona in its system prompt.** There is no separate composer call (see §14).
 - **Plan B (documented, not built unless needed):** if the 4B model picks tools badly, replace the entry agents with fixed code plans.
 
@@ -320,12 +332,12 @@ The look is settled in `prototype/mise/`. Copy it, don't redesign it.
 ## 11. Efficiency
 
 ```bash
-llama-server -m <gen>.gguf -ngl 99 -c 2048 --parallel 1 --cache-type-k q8_0 --cache-type-v q8_0 -fa   # llm, GPU
+llama-server -m <gen>.gguf -ngl 99 -c 4096 --parallel 1 --cache-type-k q8_0 --cache-type-v q8_0 -fa   # llm, GPU
 llama-server -m bge-m3-q8_0.gguf --embeddings -ngl 0 -t 2                                            # embed, CPU
 llama-server -m bge-reranker-v2-m3-q8_0.gguf --reranking -ngl 0 -t 2                                 # rerank, CPU
 ```
 
-- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + question, `max_tokens: 300`. That fits in `-c 2048`.
+- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + question, `max_tokens: 300` (`config/app.yaml`). A docs answer fits in 2048, but agent runs don't: a recipe from `get_recipe` is up to ~1.3k tokens, and the secret recipe tool returns JSON plus the full text. So the context is `-c 4096`, which costs ~140 MiB of VRAM (3.37 of 4 GiB used).
 - **KV cache q8_0:** needed to fit next to the desktop's VRAM use.
 - **Prefix caching** (`cache_prompt`, on by default). Prompt order: stable system prompt → chunks sorted by `doc_id` → question.
 - **Answer cache** (behind a flag):

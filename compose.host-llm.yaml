@@ -4,7 +4,7 @@
 #
 #   docker compose -f compose.yaml -f compose.host-llm.yaml up -d
 #   llama-server -m models/llm.gguf --host 127.0.0.1 --port 8080 \
-#     -ngl 99 -c 2048 --parallel 1 --cache-type-k q8_0 --cache-type-v q8_0 -fa on
+#     -ngl 99 -c 4096 --parallel 1 --cache-type-k q8_0 --cache-type-v q8_0 -fa on
 #
 # The host server takes the same 127.0.0.1:8080, so BAKERS_LLM_URL does not
 # change. Containers that need it later use http://host.docker.internal:8080

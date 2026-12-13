@@ -28,6 +28,7 @@ from qdrant_client import QdrantClient
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
+from bakers.core.access import MOUNTS, capabilities
 from bakers.core.auth import Identity, verify_token
 from bakers.core.config import Config, DocType, Role
 from bakers.ingest.index import DOMAINS, Embedder
@@ -38,14 +39,7 @@ from bakers.mcp.docs import Embed, Rerank, Reranker, SearchResult, Section, sear
 from bakers.sales.db import RatingsGroup, SalesDB, SalesGroup
 from bakers.sales.period import Compare
 
-# Mount path → the capability a role needs to reach it.
-MOUNTS = {"docs": "retrieval", "sales": "sales", "kitchen": "kitchen", "secret": "secret"}
 MCP_PATH = "/mcp"  # endpoint inside each mount: /docs/mcp, /secret/mcp, …
-
-
-def capabilities(role: Role) -> list[str]:
-    caps = [a for a in role.agents if a in MOUNTS.values()]
-    return [*caps, "secret"] if role.secret_access else caps
 
 
 class RoleVerifier(TokenVerifier):
@@ -183,7 +177,7 @@ def secret_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
 
     @mcp.tool
     def get_secret_recipe() -> dict[str, Any]:
-        """The restricted recipe (co-founders only): recipe JSON and its full text."""
+        """The restricted recipe (co-founders only): its full text, with doc_id and product."""
         who = current_identity()
         if not roles[who.role].secret_access:  # second check, after the mount's 403
             raise ToolError("not allowed")
@@ -193,7 +187,9 @@ def secret_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
         deps.audit_log.parent.mkdir(parents=True, exist_ok=True)
         with deps.audit_log.open("a") as f:
             f.write(f"secret accessed by {who.user} at {datetime.now(UTC).isoformat()}\n")
-        return {"recipe": recipe, "text": text}
+        # The text only: it holds everything the JSON does, in ~1k tokens instead of ~2.8k
+        # for both, which overflowed the generator's 4096 context.
+        return {"doc_id": recipe["doc_id"], "product": recipe["product"], "text": text}
 
     return mcp
 

@@ -138,5 +138,5 @@ def test_secret_rejects_non_cofounders(deps: Deps, url: str, role: str) -> None:
 def test_cofounder_decrypts_real_secret(deps: Deps, url: str) -> None:
     auth = token(deps.jwt_secret, "cofounder", user="carla")
     out = call(url, auth, "secret", "get_secret_recipe")
-    assert out["recipe"]["product"] and out["text"]  # content never printed
+    assert out["product"] and out["text"] and "recipe" not in out  # content never printed
     assert deps.audit_log.read_text().startswith("secret accessed by carla at ")

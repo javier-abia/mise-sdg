@@ -153,6 +153,42 @@ def mcp(
     uvicorn.run(build_app(cfg, default_deps(cfg)), host=host, port=port)
 
 
+@app.command()
+def ask(
+    ctx: typer.Context,
+    question: str,
+    role: Annotated[str, typer.Option(help="Ask as this role.")] = "baker",
+    user: Annotated[str, typer.Option(help="User name for the token and the audit log.")] = "cli",
+) -> None:
+    """Route one question and answer it with the role's agents (needs mcp, llm, embed)."""
+    import asyncio
+
+    from bakers.agents.build import build_agents, llm, run
+    from bakers.agents.router import Router
+    from bakers.core.auth import Identity, issue_token
+
+    cfg: Config = ctx.obj
+    if role not in cfg.roles:
+        typer.secho(f"unknown role {role!r}: {', '.join(cfg.roles)}", fg="red", err=True)
+        raise typer.Exit(2)
+    s = cfg.settings
+    route = Router(cfg.agents, cfg.router, Embedder(s.embed_url)).route(question, cfg.roles[role])
+    score = f" {route.score:.2f}" if route.score is not None else ""
+    typer.secho(f"route: {route.agent or '-'} ({route.reason}{score})", fg="cyan", err=True)
+    if route.agent is None:
+        typer.echo(cfg.router.refusal)
+        return
+    # Same token the API will issue at login: the MCP server checks it on every call.
+    token = issue_token((s.secrets_dir / "jwt_secret").read_bytes(), Identity(user, role))
+    agents = build_agents(cfg, cfg.roles[role], llm(s.llm_url, cfg.app.max_tokens))
+    answer = asyncio.run(
+        run(agents, route.agent, question, token, cfg.roles[role].persona, cfg.app.max_llm_requests)
+    )
+    typer.echo(answer.text)
+    meta = f"agent: {answer.agent}, delegations: {answer.delegations}, partial: {answer.partial}"
+    typer.secho(meta, fg="cyan", err=True)
+
+
 @app.command("eval")
 def eval_() -> None:
     """Run the eval set."""

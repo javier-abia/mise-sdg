@@ -36,7 +36,7 @@ services:
     # CUDA 12 build (Pascal sm_61). Never a cuda13 tag: CUDA 13 dropped Pascal.
     image: ghcr.io/ggml-org/llama.cpp:server-cuda12-v1.1.1
     command: >-
-      -m /models/llm.gguf -ngl 99 -c 2048 --parallel 1
+      -m /models/llm.gguf -ngl 99 -c 4096 --parallel 1
       --cache-type-k q8_0 --cache-type-v q8_0 -fa on
     volumes:
       - ./models:/models:ro

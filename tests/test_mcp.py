@@ -143,7 +143,7 @@ def test_collection_argument_is_rejected(url: str) -> None:
 def test_cofounder_reads_secret_and_is_audited(url: str, deps: Deps) -> None:
     out = call(url, token(JWT, "cofounder", user="carla"), "secret", "get_secret_recipe")
     assert out["text"] == MARKER
-    assert out["recipe"]["product"] == "Cheesecake"
+    assert (out["doc_id"], out["product"]) == ("s", "Cheesecake")
     line = deps.audit_log.read_text().splitlines()[-1]
     assert line.startswith("secret accessed by carla at ")
     assert MARKER not in deps.audit_log.read_text()
