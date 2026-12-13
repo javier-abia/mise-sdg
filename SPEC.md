@@ -82,7 +82,7 @@ roles:
   baker:     { collections: [bakery, general],               agents: [retrieval, kitchen],                   default: retrieval, persona: prompts/persona/baker.md }
   sales:     { collections: [],                              agents: [sales],                                default: sales,     persona: prompts/persona/sales.md }
   hr:        { collections: [hr, general],                   agents: [retrieval],                            default: retrieval, persona: prompts/persona/hr.md }
-  cofounder: { collections: [bakery, hr, general, strategy], agents: [assistant, retrieval, sales, kitchen], default: assistant, persona: prompts/persona/cofounder.md, secret_access: true }
+  cofounder: { collections: [bakery, hr, general, strategy], agents: [assistant, retrieval, sales, kitchen], default: assistant, persona: prompts/persona/cofounder.md, secret_access: true, route: false }
 ```
 
 - The persona only sets tone and vocabulary (ROL-06). It grants no access.
@@ -118,6 +118,7 @@ Each agent is defined in config (`config/agents.yaml`: system prompt, MCP paths,
   - An agent's score is its best cosine to one of its examples. Confident means at least `router.min_similarity` (0.6 in `config/agents.yaml`). On bge-m3, off-topic questions (jokes, weather) score ≤ 0.56, and in-scope ones ≥ 0.63 when they reach the right agent.
   - The role's own best agent answers if it clears the bar, even when a forbidden agent scores higher. Examples overlap ("are the rolls rated well?" sits near kitchen's examples too), so a question is refused only when none of the role's agents fits, and some other agent does.
   - Keyword overrides apply to the role's own agents only. A forbidden agent's keyword proves nothing ("pay scale" is no recipe), so similarity decides.
+  - A role with `route: false` (the co-founder) still gets the refusal check, but every question it may ask starts at its `default` agent, which must reach the role's other agents. A cross-area question routed to one specialist can only answer half of it (an A/B run sent "brownie sales and allergens" to sales, which had no allergens).
   - A delegate tool is `ask_<agent>`, described by the agent's `description`.
 
 **Limits.**

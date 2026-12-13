@@ -26,7 +26,7 @@ def router(repo_cfg: Config) -> Router:
         ("hr", "Can I wear jewellery at work?", "retrieval"),  # below the bar: default
         ("sales", "What was our revenue in Q3 2024?", "sales"),
         ("sales", "Tell me a joke", "sales"),  # off-topic: default, never a refusal
-        ("cofounder", "Show me cheesecake sales by month", "sales"),
+        ("cofounder", "Show me cheesecake sales by month", "assistant"),  # route: false
         ("cofounder", "Our lemonade ratings are bad, what should we change?", "assistant"),
     ],
 )

@@ -4,4 +4,4 @@ roles:
   baker:     { collections: [bakery, general],               agents: [retrieval, kitchen],                   default: retrieval, persona: prompts/persona/baker.md }
   sales:     { collections: [],                              agents: [sales],                                default: sales,     persona: prompts/persona/sales.md }
   hr:        { collections: [hr, general],                   agents: [retrieval],                            default: retrieval, persona: prompts/persona/hr.md }
-  cofounder: { collections: [bakery, hr, general, strategy], agents: [assistant, retrieval, sales, kitchen], default: assistant, persona: prompts/persona/cofounder.md, secret_access: true }
+  cofounder: { collections: [bakery, hr, general, strategy], agents: [assistant, retrieval, sales, kitchen], default: assistant, persona: prompts/persona/cofounder.md, secret_access: true, route: false }

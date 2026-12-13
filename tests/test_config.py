@@ -36,6 +36,18 @@ def test_default_agent_must_be_allowed(config_dir: Path) -> None:
         load_config()
 
 
+def test_unrouted_role_needs_a_default_that_reaches_its_agents(config_dir: Path) -> None:
+    roles = config_dir / "roles.yaml"
+    roles.write_text(
+        roles.read_text().replace(
+            "default: retrieval, persona: prompts/persona/baker.md }",
+            "default: retrieval, persona: prompts/persona/baker.md, route: false }",
+        )
+    )
+    with pytest.raises(ConfigError, match=r"route: false.*can't reach \['kitchen'\]"):
+        load_config()
+
+
 def test_unknown_key_is_rejected(config_dir: Path) -> None:
     (config_dir / "app.yaml").write_text("now: 2025-06-13\nmax_llm_requests: 5\ntypo: 1\n")
     with pytest.raises(ConfigError, match="typo"):

@@ -10,6 +10,8 @@
    agent answers. Examples of different agents overlap ("are the rolls rated well?" is
    near the kitchen's examples too), so a role is refused only when none of its own
    agents is a plausible fit, never because another agent fits a bit better.
+4. A role with `route: false` keeps the refusal, but every question it may ask starts at
+   its default agent, which reaches the others itself (the co-founder's assistant).
 """
 
 import math
@@ -25,7 +27,7 @@ from bakers.mcp.docs import Embed
 @dataclass(frozen=True)
 class Route:
     agent: str | None  # None: refused
-    reason: Literal["keyword", "similarity", "default", "refused"]
+    reason: Literal["keyword", "similarity", "default", "refused", "entry"]
     score: float | None = None  # best similarity, when computed
 
 
@@ -54,6 +56,12 @@ class Router:
         return out
 
     def route(self, question: str, role: Role) -> Route:
+        r = self._route(question, role)
+        if r.agent is not None and not role.route:
+            return Route(role.default, "entry", r.score)
+        return r
+
+    def _route(self, question: str, role: Role) -> Route:
         for name, pattern in self._keywords:
             if name in role.agents and pattern.search(question):
                 return Route(name, "keyword")

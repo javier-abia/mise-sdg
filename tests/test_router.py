@@ -49,8 +49,9 @@ def roles(repo_cfg: Config) -> Config:
         ("hr", "the policy for 4 people", Route("retrieval", "similarity")),
         ("sales", "something unrelated", Route("sales", "default")),
         ("hr", "the lemon pie recipe", Route(None, "refused")),
-        ("cofounder", "revenue last year", Route("sales", "similarity")),
-        ("cofounder", "something unrelated", Route("assistant", "default")),
+        # route: false, so the assistant takes every question, whatever fits best.
+        ("cofounder", "revenue last year", Route("assistant", "entry")),
+        ("cofounder", "something unrelated", Route("assistant", "entry")),
     ],
 )
 def test_route(roles: Config, role: str, question: str, route: Route) -> None:
@@ -63,3 +64,11 @@ def test_an_allowed_fit_beats_a_better_forbidden_one(roles: Config) -> None:
     got = ROUTER.route("revenue " * 5 + "policy " * 4, roles.roles["hr"])
     assert (got.agent, got.reason) == ("retrieval", "similarity")
     assert ROUTER.scores("revenue " * 5 + "policy " * 4)["sales"] > 0.75
+
+
+def test_unrouted_role_still_refuses(roles: Config) -> None:
+    """`route: false` changes who answers, never whether a forbidden question is refused."""
+    baker = roles.roles["baker"].model_copy(update={"route": False})
+    got = ROUTER.route("the lemon pie recipe", baker)
+    assert (got.agent, got.reason) == ("retrieval", "entry")
+    assert ROUTER.route("revenue last year", baker).reason == "refused"

@@ -62,6 +62,9 @@ class Role(_Strict):
     default: str
     persona: Path
     secret_access: bool = False
+    # False: every question starts at `default`, which must reach the role's other agents;
+    # the router only decides whether to refuse (SPEC §4).
+    route: bool = True
 
     @model_validator(mode="after")
     def _default_is_allowed(self) -> "Role":
@@ -252,6 +255,12 @@ def load_config(settings: Settings | None = None) -> Config:
             raise ConfigError(f"roles.yaml: role {name!r}: persona file {role.persona} not found")
         if unknown := sorted(set(role.agents) - set(agents_file.agents)):
             raise ConfigError(f"roles.yaml: role {name!r}: agents not in agents.yaml: {unknown}")
+        unreached = set(role.agents) - {role.default, *agents_file.agents[role.default].delegates}
+        if not role.route and unreached:
+            raise ConfigError(
+                f"roles.yaml: role {name!r}: route: false, but its default agent "
+                f"{role.default!r} can't reach {sorted(unreached)}"
+            )
     for name, spec in agents_file.agents.items():
         if not spec.prompt.is_file():
             raise ConfigError(f"agents.yaml: agent {name!r}: prompt file {spec.prompt} not found")
