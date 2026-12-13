@@ -26,7 +26,9 @@ from fastmcp.server.dependencies import get_access_token
 from fastmcp.utilities.lifespan import combine_lifespans
 from qdrant_client import QdrantClient
 from starlette.applications import Starlette
-from starlette.routing import Mount
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route
 
 from bakers.core.access import MOUNTS, capabilities
 from bakers.core.auth import Identity, verify_token
@@ -206,8 +208,15 @@ def build_app(cfg: Config, deps: Deps) -> Starlette:
         server.auth = RoleVerifier(deps.jwt_secret, cfg.roles, MOUNTS[name])
         # Stateless + JSON: every request carries and is checked against its own token.
         apps[name] = server.http_app(path=MCP_PATH, stateless_http=True, json_response=True)
+
+    async def health(_: Request) -> JSONResponse:
+        return JSONResponse({"status": "ok"})
+
     return Starlette(
-        routes=[Mount(f"/{name}", app=app) for name, app in apps.items()],
+        routes=[
+            Route("/health", health),  # no token: liveness for compose and the API's /ready
+            *(Mount(f"/{name}", app=app) for name, app in apps.items()),
+        ],
         lifespan=combine_lifespans(*(app.lifespan for app in apps.values())),
     )
 
