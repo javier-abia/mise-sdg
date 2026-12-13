@@ -148,7 +148,8 @@ def test_overlong_password_is_rejected_not_a_crash(
     client = make_client(repo_cfg, mcp_url, Script(), tmp_path / "log")
     for password in ["x" * 73, "é" * 40]:  # over bcrypt's 72 bytes: by length, by encoding
         r = client.post("/auth/login", json={"username": "ana", "password": password})
-        assert r.status_code in {401, 422}
+        assert r.status_code == 401
+        assert password not in r.text
 
 
 @pytest.mark.parametrize("auth", [None, "Bearer garbage", "Basic YW5hOmNyb2lzc2FudA=="])

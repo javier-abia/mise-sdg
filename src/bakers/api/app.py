@@ -26,7 +26,7 @@ _DUMMY_HASH = bcrypt.hashpw(b"not-a-user", bcrypt.gensalt())
 
 class LoginRequest(BaseModel):
     username: str = Field(max_length=64)
-    password: str = Field(max_length=72)  # bcrypt's limit, in bytes; ASCII demo passwords
+    password: str  # no length limit here: a 422 would echo it back. Checked in login.
 
 
 class LoginResponse(BaseModel):
