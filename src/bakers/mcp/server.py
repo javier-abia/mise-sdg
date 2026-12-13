@@ -177,7 +177,7 @@ def secret_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
 
     @mcp.tool
     def get_secret_recipe() -> dict[str, Any]:
-        """The restricted recipe (co-founders only): recipe JSON and its full text."""
+        """The restricted recipe (co-founders only): its full text, with doc_id and product."""
         who = current_identity()
         if not roles[who.role].secret_access:  # second check, after the mount's 403
             raise ToolError("not allowed")
@@ -187,7 +187,9 @@ def secret_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
         deps.audit_log.parent.mkdir(parents=True, exist_ok=True)
         with deps.audit_log.open("a") as f:
             f.write(f"secret accessed by {who.user} at {datetime.now(UTC).isoformat()}\n")
-        return {"recipe": recipe, "text": text}
+        # The text only: it holds everything the JSON does, in ~1k tokens instead of ~2.8k
+        # for both, which overflowed the generator's 4096 context.
+        return {"doc_id": recipe["doc_id"], "product": recipe["product"], "text": text}
 
     return mcp
 
