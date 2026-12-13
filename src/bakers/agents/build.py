@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pydantic_ai
 from pydantic_ai import Agent, RunContext, Tool
+from pydantic_ai.agent import EventStreamHandler
 from pydantic_ai.capabilities import PrepareTools
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.mcp import MCPToolset
@@ -31,7 +32,7 @@ from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition
-from pydantic_ai.usage import UsageLimits
+from pydantic_ai.usage import RunUsage, UsageLimits
 
 from bakers.core.access import MOUNTS, capabilities
 from bakers.core.config import AgentSpec, Config, Role
@@ -52,11 +53,13 @@ class Trace:
 
 @dataclass(frozen=True)
 class Turn:
-    """Run deps: who is asking (their JWT goes to MCP as is) and how deep this agent runs."""
+    """Run deps: who is asking (their JWT goes to MCP as is), how deep this agent runs, and
+    who hears every agent's stream events (the API turns them into SSE)."""
 
     token: str
     trace: Trace
     depth: int = 0
+    events: EventStreamHandler["Turn"] | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,7 @@ class Answer:
     agent: str
     partial: bool
     delegations: list[str]
+    usage: RunUsage = field(default_factory=RunUsage, compare=False)  # every agent's, summed
 
 
 def llm(url: str, max_tokens: int) -> Model:
@@ -96,7 +100,11 @@ def _delegate(name: str, spec: AgentSpec, agent: Agent[Turn, str]) -> Tool[Turn]
         ctx.deps.trace.delegations.append(name)
         deps = replace(ctx.deps, depth=ctx.deps.depth + 1)
         result = await agent.run(
-            question, deps=deps, usage=ctx.usage, usage_limits=ctx.usage_limits
+            question,
+            deps=deps,
+            usage=ctx.usage,
+            usage_limits=ctx.usage_limits,
+            event_stream_handler=ctx.deps.events,
         )
         return result.output
 
@@ -152,17 +160,21 @@ async def run(
     token: str,
     persona: Path,
     max_requests: int,
+    events: EventStreamHandler[Turn] | None = None,
 ) -> Answer:
-    """Answer `question` with `entry`, in the asking role's voice."""
-    trace = Trace()
+    """Answer `question` with `entry`, in the asking role's voice. `events` hears the stream
+    events of the entry agent and of every delegate (`ctx.deps.depth` tells them apart)."""
+    trace, usage = Trace(), RunUsage()
     try:
         result = await agents[entry].run(
             question,
-            deps=Turn(token=token, trace=trace),
+            deps=Turn(token=token, trace=trace, events=events),
             instructions=persona.read_text(),
+            usage=usage,
             usage_limits=UsageLimits(request_limit=max_requests),
+            event_stream_handler=events,
         )
         text = result.output
     except UsageLimitExceeded:  # backstop: the tool budget should end runs before this
         text, trace.partial = OUT_OF_STEPS, True
-    return Answer(text, entry, trace.partial, trace.delegations)
+    return Answer(text, entry, trace.partial, trace.delegations, usage)
