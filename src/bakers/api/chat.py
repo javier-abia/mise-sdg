@@ -56,6 +56,9 @@ log = logging.getLogger(__name__)
 TIMEOUT_MESSAGE = "The answer took too long. Try again, or ask a narrower question."
 ERROR_MESSAGE = "Something went wrong while answering. Try again."
 RECIPE_LOOKUPS = {"get_recipe", "scale_recipe"}
+# The retrieval prompt's reply to a question that names no product ("how long does it
+# take?"): each question comes alone, so there is nothing to search for yet.
+ASK_PRODUCT = "Which product do you mean?"
 
 
 @dataclass(frozen=True)
@@ -214,9 +217,10 @@ class Chat:
         # Retrieval answering on its own, with no search that found anything (SPEC §6), or
         # the kitchen after a recipe it looked up was missing (the secret's is never there)
         # and no tool found anything.
-        found_nothing = (answer.agent == "retrieval" and "ok" not in r.searches) or (
-            answer.agent == "kitchen" and r.recipe_missed and not r.sources
-        )
+        asked_back = answer.agent == "retrieval" and answer.text.strip() == ASK_PRODUCT
+        found_nothing = (
+            answer.agent == "retrieval" and "ok" not in r.searches and not asked_back
+        ) or (answer.agent == "kitchen" and r.recipe_missed and not r.sources)
         if r.sources:
             yield Event("sources", [s.model_dump(exclude_none=True) for s in r.sources])
         if found_nothing:

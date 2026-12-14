@@ -222,6 +222,7 @@ Don't rely on the `file_0NN` naming pattern (`file_29.docx` breaks it).
 Answers cite sources as `[doc_id §section]`.
 Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 - v1: answer from the context only, otherwise say "not found"; cite sources; ≤5 sentences; one few-shot example.
+- v2: v1, plus `product` only when the question names one. Questions come alone (no chat history), so "how long does it take?" gets "Which product do you mean?", not a guess. That reply is not `not_found`.
 
 ---
 
