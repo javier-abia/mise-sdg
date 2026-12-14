@@ -12,6 +12,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal
 
 import altair as alt
@@ -21,7 +22,12 @@ import streamlit as st
 from bakers.core.config import Settings
 from bakers.ui.client import Api, Reply, Unauthorized
 
-st.set_page_config(page_title="Mise", page_icon="🥐", layout="centered")
+# Image avatars, so they look the same on every OS.
+ASSETS = Path(__file__).parent / "assets"
+AVATAR_USER = str(ASSETS / "apple-pie.png")
+AVATAR_MISE = str(ASSETS / "robot.png")
+
+st.set_page_config(page_title="Mise", page_icon=AVATAR_USER, layout="centered")
 
 CSS = """
 <style>
@@ -32,7 +38,7 @@ h1, h2, h3 { letter-spacing: -0.01em; }
 .mise-chunk { border-left: 3px solid #E0B589; padding: .2rem .8rem; color: #5A4636;
               font-size: .9rem; white-space: pre-wrap; }
 [data-testid="stSidebar"] h1 { color: #F5EBDD; }
-[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarCustom"]) {
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarImage"]) {
   background: transparent; }
 [data-testid="stChatMessage"]:has([aria-label="Chat message from user"]) { background: #F2E8D9; }
 </style>
@@ -331,9 +337,9 @@ def chat_page() -> None:
         st.caption("Ask about what's in your documents. Answers show where they came from.")
 
     for i, t in enumerate(turns):
-        with st.chat_message("user", avatar="🧑‍🍳"):
+        with st.chat_message("user", avatar=AVATAR_USER):
             st.markdown(t.question)
-        with st.chat_message("assistant", avatar="🥐"):
+        with st.chat_message("assistant", avatar=AVATAR_MISE):
             if t.reply is None:
                 ask(t)
             else:

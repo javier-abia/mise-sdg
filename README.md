@@ -30,3 +30,9 @@ Plan B, generator on the host instead of Docker: see `compose.host-llm.yaml`.
 Measured on the target box (GTX 1050 Ti, Qwen3-4B-Instruct-2507 Q4_K_M, `-c 2048`, KV q8_0, FA on):
 model 2376 MiB + KV 153 MiB + compute 79 MiB on the GPU; a full 2048-token request
 peaks at 3322 / 4096 MiB VRAM with the desktop running. ~290 t/s prompt, ~21 t/s generation.
+
+## Credits
+Chat avatars and tab icon (`src/bakers/ui/assets/`) are from [Flaticon](https://www.flaticon.com),
+used under the Flaticon License (free with attribution):
+- [Apple pie](https://www.flaticon.com/free-icon/apple-pie_5242619) icons created by Magnific - Flaticon
+- [Robot](https://www.flaticon.com/free-icons/robot) icons created by Magnific - Flaticon
