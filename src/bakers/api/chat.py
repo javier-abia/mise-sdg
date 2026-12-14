@@ -49,11 +49,13 @@ from bakers.agents.router import Router
 from bakers.api.render import Source, artifact, sources, status
 from bakers.core.auth import Identity
 from bakers.core.config import Config
+from bakers.kitchen.recipes import NO_RECIPE
 
 log = logging.getLogger(__name__)
 
 TIMEOUT_MESSAGE = "The answer took too long. Try again, or ask a narrower question."
 ERROR_MESSAGE = "Something went wrong while answering. Try again."
+RECIPE_LOOKUPS = {"get_recipe", "scale_recipe"}
 
 
 @dataclass(frozen=True)
@@ -73,6 +75,7 @@ class _Run:
     tools: list[dict[str, Any]] = field(default_factory=list)
     sources: list[Source] = field(default_factory=list)
     searches: list[str] = field(default_factory=list)  # search_docs statuses, in order
+    recipe_missed: bool = False  # get/scale_recipe named a recipe that doesn't exist
 
     def ms(self, at: float | None = None) -> int:
         """Milliseconds since the question arrived, until `at` (default: now)."""
@@ -208,8 +211,12 @@ class Chat:
         answer = item
         if r.first_token is None and answer.text:  # e.g. out of steps: nothing streamed
             yield Event("token", answer.text)
-        # Retrieval answering on its own, with no search that found anything (SPEC §6).
-        found_nothing = answer.agent == "retrieval" and "ok" not in r.searches
+        # Retrieval answering on its own, with no search that found anything (SPEC §6), or
+        # the kitchen after a recipe it looked up was missing (the secret's is never there)
+        # and no tool found anything.
+        found_nothing = (answer.agent == "retrieval" and "ok" not in r.searches) or (
+            answer.agent == "kitchen" and r.recipe_missed and not r.sources
+        )
         if r.sources:
             yield Event("sources", [s.model_dump(exclude_none=True) for s in r.sources])
         if found_nothing:
@@ -253,6 +260,10 @@ def _translate(depth: int, e: AgentStreamEvent, r: _Run) -> list[Event]:
             r.add_sources(sources(tool, result))
             art = artifact(tool, result)
             return [Event("artifact", art.model_dump(exclude_none=True))] if art else []
+        # A tool error comes back as text (pydantic-ai's MCP client hands it to the model).
+        case FunctionToolResultEvent(part=ToolReturnPart(tool_name=tool, content=str() as err)):
+            if tool in RECIPE_LOOKUPS and err.startswith(NO_RECIPE):
+                r.recipe_missed = True
     return []
 
 

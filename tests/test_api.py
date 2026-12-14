@@ -246,6 +246,35 @@ def test_retrieval_without_a_hit_is_not_found(
     assert names(events) == ["token", "not_found", "done"]
 
 
+def test_kitchen_with_no_such_recipe_is_not_found(
+    repo_cfg: Config, mcp_url: str, tmp_path: Path
+) -> None:
+    """A baker asking the kitchen for the cheesecake: the secret is in no recipe file."""
+    roles = repo_cfg.roles | {
+        "baker": repo_cfg.roles["baker"].model_copy(update={"default": "kitchen"})
+    }
+    cfg = repo_cfg.model_copy(update={"roles": roles})
+    script = Script([("get_recipe", {"product": "Cheesecake"})], "I have no such recipe.")
+    client = make_client(cfg, mcp_url, script, tmp_path / "l")
+    events = sse(client, login(client, "ana"), "the cheesecake recipe")
+    assert names(events) == ["status", "token", "not_found", "done"]
+
+
+def test_kitchen_with_a_recipe_is_an_answer(repo_cfg: Config, mcp_url: str, tmp_path: Path) -> None:
+    roles = repo_cfg.roles | {
+        "baker": repo_cfg.roles["baker"].model_copy(update={"default": "kitchen"})
+    }
+    cfg = repo_cfg.model_copy(update={"roles": roles})
+    script = Script(
+        [("get_recipe", {"product": "Cheesecake"})],
+        [("find_by_allergen", {"allergen": "milk"})],
+        "Ok.",
+    )
+    client = make_client(cfg, mcp_url, script, tmp_path / "l")
+    events = sse(client, login(client, "ana"), "q")
+    assert "not_found" not in names(events)  # a miss, then a tool that found something
+
+
 def test_secret_source_is_restricted_and_never_logged(
     repo_cfg: Config, mcp_url: str, tmp_path: Path
 ) -> None:
