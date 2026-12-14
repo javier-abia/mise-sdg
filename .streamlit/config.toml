@@ -1,4 +1,4 @@
-# Mise — throwaway look prototype (session 6). Palette: cream / crust / rye.
+# Mise UI theme (SPEC §10). Streamlit reads it from the working directory: run from the repo root.
 [server]
 headless = true
 
