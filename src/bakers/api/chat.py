@@ -277,4 +277,4 @@ class ChatRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
     question: str
-    conversation_id: str | None = None  # reserved for multi-turn memory (EXT-01)
+    conversation_id: str | None = None  # accepted but unused: saved chats are out of scope for v1
