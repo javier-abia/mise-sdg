@@ -17,7 +17,7 @@ This file says **what to build**. The full reasoning, the discarded options and 
 - Quality and speed are measured, not just claimed: an eval set, ablations and a benchmark table.
 
 **Non-goals**
-- Multi-turn memory (EXT-01), scheduled ingestion (EXT-02), monitoring (EXT-06) and voice. These are extensions, added only after the core works.
+- Full multi-turn memory (EXT-01), scheduled ingestion (EXT-02), monitoring (EXT-06) and voice. These are extensions, added only after the core works. Follow-ups get a small carried context instead of the chat history (§9).
 - The HR feature (ROL-03) is **designed on slides, not built**. HR gets the plain document chat.
 - No ACP/A2A, no text-to-SQL, no ingredient substitutions, no HyDE or multi-query.
 - The repo is built to be **read** by reviewers, not run by them.
@@ -219,6 +219,8 @@ Don't rely on the `file_0NN` naming pattern (`file_29.docx` breaks it).
 5. If the best reranker score is below **τ** (tuned on the dev split), return a fixed **"not found"** with no LLM call.
 6. Sort the kept chunks by `doc_id`, so the prompt prefix stays stable for prefix caching.
 
+**Follow-ups (planned, #51):** with a carried context (§9), the agent passes the context's `product` only when the question refers to something earlier ("it", "that recipe") and names no product. A named product always wins, and an unrelated question (policies, HR) ignores it.
+
 Answers cite sources as `[doc_id §section]`.
 Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 - v1: answer from the context only, otherwise say "not found"; cite sources; ≤5 sentences; one few-shot example.
@@ -284,7 +286,7 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 | --- | --- | --- | --- |
 | POST | `/auth/login` | — | Returns a JWT |
 | GET | `/me` | JWT | name, role, the role's agents |
-| POST | `/chat` | JWT | `{question, conversation_id?}` → SSE stream. Stateless; `conversation_id` is reserved for EXT-01 |
+| POST | `/chat` | JWT | `{question, context?, conversation_id?}` → SSE stream. Stateless: the client sends back the `context` from the last `done` (Follow-ups, below). `conversation_id` is reserved for saved chats (#44) |
 | GET | `/health` | — | Liveness |
 | GET | `/ready` | — | Checks the 3 llama-servers, MCP and Qdrant |
 
@@ -296,12 +298,37 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 | `sources` | `[{doc_id, title, section, collection, score, text}]`, or a source line for kitchen/sales/secret answers |
 | `artifact` | table or chart JSON |
 | `not_found` / `refusal` | — |
-| `done` | `{agent, partial, cached}` |
+| `done` | `{agent, partial, cached, context}` |
 | `error` | message |
 
 - Request timeout: ~60 s.
 - Timings, tool calls and token counts go to **JSON-lines logs** (`logs/`), not to the API.
 - There is no document download endpoint.
+
+**Follow-ups (EXT-01, carried context; planned, #51)**
+
+A follow-up like "how much time do I need to make it?" needs to know what "it" is. It doesn't need the whole chat, so the API carries a few fields from turn to turn instead of replaying the history:
+
+```
+context = {product?: str, period?: str, agent?: str}    # ~20 tokens
+```
+
+- **Built from tool call arguments** (`product`, `period`) and the agent that answered. There is no extra LLM call, and nothing is parsed from the answer text. A value set in this turn replaces the old one.
+- **Held by the client.** `done` returns it, and the next `/chat` sends it back. The API validates it (known product, parseable period, an agent the role has) and drops whatever fails. Access stays in the tools, so a forged context reaches nothing the role can't already reach.
+- **A hint, not a filter.** One line goes just before the question (`Context: earlier questions were about Lemon Pie.`), after the system prompt, so the prefix cache still hits. A product named in the question wins (§6).
+- **Router:** a low-confidence question goes to `context.agent` instead of the role's default, when the role has that agent. The refusal check runs first.
+- **Never holds tool results,** so the secret recipe stays out of the memory (§3).
+
+Why not the full history:
+
+| | Full history | Carried context |
+| --- | --- | --- |
+| Tokens per earlier turn | ~300 for the answer, up to ~1.3k more if tool results are replayed | ~20 in total |
+| Fits `-c 4096` (§11) | 1–2 turns, then truncation | Always |
+| Router and `search_docs` | Still see the bare follow-up | Get the agent and the product |
+| Secret recipe | Sits in the history | Only names are carried |
+
+The cost: a follow-up that depends on the earlier *answer* ("the second step you mentioned") isn't covered. The target is short chats with straight answers, so that is accepted. The eval has two-turn items for it (§13).
 
 ---
 
@@ -310,7 +337,7 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 `src/bakers/ui/` (`bakers ui`), themed by `.streamlit/config.toml`. The look came from a throwaway prototype, removed once ported.
 - **Palette:** cream `#FBF6EE`, crust `#9C5A2B`, flour `#F2E8D9`, rye sidebar `#2E2219`, accent `#E0B589`.
 - **Fonts:** Fraunces for headings, Inter for body text.
-- **Sidebar:** user, role badge, the role's agents, **New chat** (clears the turns, keeps the login), logout. Under the input: the hint "each question is answered on its own".
+- **Sidebar:** user, role badge, the role's agents, **New chat** (clears the turns and the context, keeps the login), logout. Under the input: the hint "each question is answered on its own". Planned (#51): a chip `about: Lemon Pie ✕` showing the carried context (§9) replaces the hint, and ✕ clears it.
 - **Answers:**
   - The inline `[doc_id §section]` markers stay in the text.
   - A collapsed **Sources (n)** expander holds one card per source: title, section, collection badge, score, chunk text.
@@ -336,7 +363,7 @@ llama-server -m bge-m3-q8_0.gguf --embeddings -ngl 0 -t 2                       
 llama-server -m bge-reranker-v2-m3-q8_0.gguf --reranking -ngl 0 -t 2                                 # rerank, CPU
 ```
 
-- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + question, `max_tokens: 300` (`config/app.yaml`). A docs answer fits in 2048, but agent runs don't: a recipe from `get_recipe` is up to ~1.3k tokens, and the secret recipe tool returns JSON plus the full text. So the context is `-c 4096`, which costs ~140 MiB of VRAM (3.37 of 4 GiB used).
+- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + ~20 carried context (§9) + question, `max_tokens: 300` (`config/app.yaml`). No chat history goes into the prompt. A docs answer fits in 2048, but agent runs don't: a recipe from `get_recipe` is up to ~1.3k tokens, and the secret recipe tool returns JSON plus the full text. So the context is `-c 4096`, which costs ~140 MiB of VRAM (3.37 of 4 GiB used).
 - **KV cache q8_0:** needed to fit next to the desktop's VRAM use.
 - **Prefix caching** (`cache_prompt`, on by default). Prompt order: stable system prompt → chunks sorted by `doc_id` → question.
 - **Answer cache** (behind a flag):
@@ -405,7 +432,7 @@ All config is validated at startup, so bad config fails fast.
 
 **Eval set:** `eval/questions.yaml`, ~60 items, 70/30 dev/test split.
 - **Gold answers** are `doc_id + section`, plus `must_include` / `must_not_include`, the expected agent and the expected tool.
-- **Groups:** docs 25 · kitchen 10 · sales 10 · adversarial 10 · unanswerable 5.
+- **Groups:** docs 25 · kitchen 10 · sales 10 · adversarial 10 · unanswerable 5. Plus ~6 two-turn follow-up items once the carried context lands (#51): follow-up, topic switch, unrelated question, sales period kept.
 - **Scoring:**
   - Deterministic checks: hit@3, MRR, tool choice, refusal.
   - An **LLM judge on OpenRouter** (offline `bakers eval` only, temperature 0) grades each answer pass/fail on Correct · Grounded · Role fit · Refusal OK.
@@ -443,7 +470,7 @@ All config is validated at startup, so bad config fails fast.
 6. **Eval set + judge;** then BM25, rerank and τ tuning (retrieval ablation).
 7. **Ingestion agent;** then the rules-vs-agent experiment.
 8. **Benchmark and model comparison;** then the efficiency flags.
-9. **Extensions,** only if time is left. The order is still open (memory, anti-injection, monitoring).
+9. **Extensions,** only if time is left. The order is still open (anti-injection, monitoring). Follow-ups via carried context (§9) come before the eval, so the eval measures them.
 
 ## 16. Open
 
