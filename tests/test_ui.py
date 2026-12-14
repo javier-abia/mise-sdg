@@ -190,9 +190,23 @@ def test_model_html_is_shown_as_text(app_at: Callable[..., AppTest]) -> None:
 
 def test_logout_returns_to_login(app_at: Callable[..., AppTest]) -> None:
     at = log_in(app_at(), "ana")
-    at.sidebar.button[0].click().run()
+    at.button(key="logout").click().run()
     assert not at.chat_input
     assert at.text_input
+
+
+def test_new_chat_clears_the_turns_and_keeps_the_login(app_at: Callable[..., AppTest]) -> None:
+    at = log_in(app_at("First answer."), "sam")
+    assert at.button(key="new-chat").disabled  # nothing to clear yet
+    ask_in(at, "q")
+    assert "First answer." in markdown(at)
+
+    at.button(key="new-chat").click().run()
+    assert not at.exception, at.exception
+    assert "First answer." not in markdown(at)
+    assert any("Good " in m for m in markdown(at).splitlines())  # the greeting is back
+    assert at.chat_input  # still logged in
+    assert at.session_state.token
 
 
 def test_api_down_is_a_red_box_with_retry(

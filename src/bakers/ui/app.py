@@ -5,6 +5,7 @@ Theme: .streamlit/config.toml. Every answer comes from the API: the JWT stays in
 
 State: `token`, `me`, and `turns`, a list of questions with their folded `Reply`. A turn
 whose reply is None is asked on this run; Retry clears a failed reply so it is asked again.
+New chat empties `turns` and keeps the login; Log out clears everything.
 """
 
 import re
@@ -85,6 +86,12 @@ def api() -> Api:
 
 def logout() -> None:
     st.session_state.clear()
+    st.rerun()
+
+
+def new_chat() -> None:
+    """Drop the turns, keep the token and the user."""
+    st.session_state.turns = []
     st.rerun()
 
 
@@ -308,7 +315,15 @@ def chat_page() -> None:
         for a in me.agents:
             st.markdown(f"- {AGENT_BLURB.get(a, a)}")
         st.divider()
-        if st.button("Log out", icon=":material/logout:", use_container_width=True):
+        if st.button(
+            "New chat",
+            icon=":material/add_comment:",
+            key="new-chat",
+            disabled=not turns,
+            use_container_width=True,
+        ):
+            new_chat()
+        if st.button("Log out", icon=":material/logout:", key="logout", use_container_width=True):
             logout()
 
     if not turns:
