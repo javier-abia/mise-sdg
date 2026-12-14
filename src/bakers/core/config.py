@@ -56,11 +56,23 @@ def _unique[T](items: list[T]) -> list[T]:
     return items
 
 
+def _regexes(patterns: list[str]) -> list[str]:
+    for p in patterns:
+        try:
+            re.compile(p)
+        except re.error as e:
+            raise ValueError(f"keyword {p!r}: {e}") from e
+    return patterns
+
+
 class Role(_Strict):
     collections: list[str]
     agents: Annotated[list[str], AfterValidator(_unique)] = Field(min_length=1)
     default: str
     persona: Path
+    # Fixed reply to small talk ("hi", "thanks"): what this role can ask about. Names only
+    # this role's areas (SPEC §4).
+    greeting: str = Field(min_length=1)
     secret_access: bool = False
     # False: every question starts at `default`, which must reach the role's other agents
     # (as delegates, or through their MCP mounts);
@@ -118,16 +130,8 @@ class AgentSpec(_Strict):
         list[str], AfterValidator(_unique)
     ] = []  # agents it may call as tools, if the role has them too
     examples: list[str] = []  # router: questions this agent answers
-    keywords: list[str] = []  # router: a regex match routes here, before similarity
-
-    @model_validator(mode="after")
-    def _keywords_compile(self) -> "AgentSpec":
-        for k in self.keywords:
-            try:
-                re.compile(k)
-            except re.error as e:
-                raise ValueError(f"keyword {k!r}: {e}") from e
-        return self
+    # router: a regex match routes here, before similarity
+    keywords: Annotated[list[str], AfterValidator(_regexes)] = []
 
 
 class RouterSpec(_Strict):
@@ -135,6 +139,8 @@ class RouterSpec(_Strict):
     # default agent answers, at or above it the best agent does (or the refusal).
     min_similarity: float = Field(gt=0, lt=1)
     refusal: str  # fixed text; never names what other roles can see
+    # Regexes for a whole message of small talk, checked first; the role's greeting answers.
+    smalltalk: Annotated[list[str], AfterValidator(_regexes)] = []
 
 
 class AgentsFile(_Strict):

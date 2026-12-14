@@ -208,7 +208,8 @@ def ask(
     score = f" {route.score:.2f}" if route.score is not None else ""
     typer.secho(f"route: {route.agent or '-'} ({route.reason}{score})", fg="cyan", err=True)
     if route.agent is None:
-        typer.echo(cfg.router.refusal)
+        smalltalk = route.reason == "smalltalk"
+        typer.echo(cfg.roles[role].greeting if smalltalk else cfg.router.refusal)
         return
     # Same token the API will issue at login: the MCP server checks it on every call.
     token = issue_token((s.secrets_dir / "jwt_secret").read_bytes(), Identity(user, role))

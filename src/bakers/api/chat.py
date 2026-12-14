@@ -1,6 +1,7 @@
 """One `/chat` question → typed events (SPEC §9). The API only frames them as SSE.
 
     route ──refused──▶ refusal, done
+      │   ──smalltalk──▶ token (the role's greeting), done
       │
       ▼
     entry agent (+ delegates) ──▶ status per tool call, artifact per sales result,
@@ -166,6 +167,11 @@ class Chat:
         routing = asyncio.to_thread(lambda: self.router().route(question, role))
         route = await asyncio.wait_for(routing, deadline - loop.time())
         record["route"] = {"agent": route.agent, "reason": route.reason, "score": route.score}
+        if route.reason == "smalltalk":
+            record |= {"outcome": "smalltalk", "requests": 0}
+            yield Event("token", role.greeting)
+            yield Event("done", {"agent": None, "partial": False, "cached": False})
+            return
         if route.agent is None:
             record["outcome"] = "refusal"
             yield Event("refusal", {"message": self.cfg.router.refusal})
