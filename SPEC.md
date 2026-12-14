@@ -114,6 +114,7 @@ Each agent is defined in config (`config/agents.yaml`: system prompt, MCP paths,
 
 **Router.** It filters to the role's agents first. It then matches the question with bge-m3 against ~5–10 example questions per agent, plus keyword overrides ("for N people", "in grams" → kitchen). There is no LLM call.
 - Small talk ("hi", "thanks!", "what can you do?") gets the role's fixed `greeting` (`config/roles.yaml`), checked before everything else.
+- The router sees only the question, never the carried context (§9). A follow-up ("how long does it take?") still routes on its own words.
 - A confident match to a forbidden agent gets a fixed refusal.
 - A low-confidence match goes to the role's `default` agent.
 - Implementation notes:
@@ -221,12 +222,13 @@ Don't rely on the `file_0NN` naming pattern (`file_29.docx` breaks it).
 5. If the best reranker score is below **τ** (tuned on the dev split), return a fixed **"not found"** with no LLM call.
 6. Sort the kept chunks by `doc_id`, so the prompt prefix stays stable for prefix caching.
 
-**Follow-ups (planned, #51):** with a carried context (§9), the agent passes the context's `product` only when the question refers to something earlier ("it", "that recipe") and names no product. A named product always wins, and an unrelated question (policies, HR) ignores it.
+**Follow-ups (#51):** with a carried context (§9), a question that says "it", "that", "they"… and names no known product gets a note after it: `how long does it take?` + `("it" = Lemon Pie)`. The agent passes that product to `search_docs`. A question naming a product gets no note (the named one wins), and neither does one that can't refer back ("what is the fire procedure?"). The API decides that, not the model: on Qwen3-4B, a hint on every question made unrelated questions skip the search or filter by the product.
 
 Answers cite sources as `[doc_id §section]`.
 Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 - v1: answer from the context only, otherwise say "not found"; cite sources; ≤5 sentences; one few-shot example.
 - v2: v1, plus `product` only when the question names one. Questions come alone (no chat history), so "how long does it take?" gets "Which product do you mean?", not a guess. That reply is not `not_found`.
+- v3: v2, plus the `("it" = X)` note names the product. `query` keeps the question's own words (the model otherwise sent only the product name, and missed the section). With no note, "it" still gets "Which product do you mean?".
 
 ---
 
@@ -308,18 +310,19 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 - Timings, tool calls and token counts go to **JSON-lines logs** (`logs/`), not to the API.
 - There is no document download endpoint.
 
-**Follow-ups (EXT-01, carried context; planned, #51)**
+**Follow-ups (EXT-01, carried context, #51)**
 
 A follow-up like "how much time do I need to make it?" needs to know what "it" is. It doesn't need the whole chat, so the API carries a few fields from turn to turn instead of replaying the history:
 
 ```
-context = {product?: str, agent?: str}    # ~10 tokens
+context = {product?: str}    # ~10 tokens
 ```
 
-- **Built from tool call arguments** (`product`) and the agent that answered. There is no extra LLM call, and nothing is parsed from the answer text. A value set in this turn replaces the old one.
-- **Held by the client.** `done` returns it, and the next `/chat` sends it back. The API validates it (known product, an agent the role has) and drops whatever fails. Access stays in the tools, so a forged context reaches nothing the role can't already reach.
-- **A hint, not a filter.** One line goes just before the question (`Context: earlier questions were about Lemon Pie.`), after the system prompt, so the prefix cache still hits. A product named in the question wins (§6).
-- **Never holds tool results,** so the secret recipe stays out of the memory (§3).
+- **Built from tool call arguments** (`product` of any tool, the last one wins), else the product the question names. There is no extra LLM call, and nothing is parsed from the answer text. A value set in this turn replaces the old one; an unset one keeps it. Refusals and small talk return it unchanged.
+- **Known names only.** A product is a public recipe title or the sold product linked to one (`data/recipes/`, mounted read-only in the api service), matched like `search_docs` matches it. Cheesecake is not one: its only recipe is the secret.
+- **Held by the client.** `done` returns it, and the next `/chat` sends it back. The API validates it and drops whatever fails (an unknown product, a non-string, an unknown field), never a 422. Access stays in the tools, so a forged context reaches nothing the role can't already reach.
+- **A hint, not a filter.** A question that may refer back gets a note after it (`("it" = Lemon Pie)`), after the system prompt, so the prefix cache still hits. A product named in the question wins, and other questions get nothing (§6).
+- **Never holds tool results,** so the secret recipe stays out of the memory (§3). The log line gets `context`, the known name only.
 
 Why not the full history:
 
@@ -332,7 +335,7 @@ Why not the full history:
 
 The cost: a follow-up that depends on the earlier *answer* ("the second step you mentioned") isn't covered. The target is short chats with straight answers, so that is accepted. The eval has two-turn items for it (§13).
 
-Left for later (next steps): a `period` for sales follow-ups, a router fallback to `context.agent` for low-confidence questions, a visible context chip in the UI, and saved conversations.
+Left for later (next steps): a `period` for sales follow-ups, an `agent` field with a router fallback to it for low-confidence questions (only the baker gains: retrieval/kitchen), a visible context chip in the UI, and saved conversations (#44).
 
 ---
 
@@ -341,7 +344,7 @@ Left for later (next steps): a `period` for sales follow-ups, a router fallback 
 `src/bakers/ui/` (`bakers ui`), themed by `.streamlit/config.toml`. The look came from a throwaway prototype, removed once ported.
 - **Palette:** cream `#FBF6EE`, crust `#9C5A2B`, flour `#F2E8D9`, rye sidebar `#2E2219`, accent `#E0B589`.
 - **Fonts:** Fraunces for headings, Inter for body text.
-- **Sidebar:** user, role badge, the role's agents, **New chat** (clears the turns and the context, keeps the login), logout. Under the input: the hint "each question is answered on its own" (dropped once #51 lands). The UI keeps the carried context (§9) in session state and doesn't show it.
+- **Sidebar:** user, role badge, the role's agents, **New chat** (clears the turns and the context, keeps the login), logout. The UI sends the last answered turn's context (§9) with the next question and doesn't show it; a failed answer has none, so the one before it carries on.
 - **Answers:**
   - The inline `[doc_id §section]` markers stay in the text.
   - A collapsed **Sources (n)** expander holds one card per source: title, section, collection badge, score, chunk text.
@@ -436,7 +439,7 @@ All config is validated at startup, so bad config fails fast.
 
 **Eval set:** `eval/questions.yaml`, ~60 items, 70/30 dev/test split.
 - **Gold answers** are `doc_id + section`, plus `must_include` / `must_not_include`, the expected agent and the expected tool.
-- **Groups:** docs 25 · kitchen 10 · sales 10 · adversarial 10 · unanswerable 5. Plus ~4 two-turn follow-up items once the carried context lands (#51): follow-up, topic switch, unrelated question.
+- **Groups:** docs 25 · kitchen 10 · sales 10 · adversarial 10 · unanswerable 5. Plus two-turn follow-up items (#51): follow-up, topic switch, unrelated question, "it" with no context. Until the eval set exists they run as live tests (`tests/test_chat_live.py`).
 - **Scoring:**
   - Deterministic checks: hit@3, MRR, tool choice, refusal.
   - An **LLM judge on OpenRouter** (offline `bakers eval` only, temperature 0) grades each answer pass/fail on Correct · Grounded · Role fit · Refusal OK.
