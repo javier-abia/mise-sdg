@@ -286,7 +286,7 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 | --- | --- | --- | --- |
 | POST | `/auth/login` | — | Returns a JWT |
 | GET | `/me` | JWT | name, role, the role's agents |
-| POST | `/chat` | JWT | `{question, context?, conversation_id?}` → SSE stream. Stateless: the client sends back the `context` from the last `done` (Follow-ups, below). `conversation_id` is reserved for saved chats (#44) |
+| POST | `/chat` | JWT | `{question, context?, conversation_id?}` → SSE stream. Stateless: the client sends back the `context` from the last `done` (Follow-ups, below). `conversation_id` is accepted but unused (saved chats are out of scope for v1) |
 | GET | `/health` | — | Liveness |
 | GET | `/ready` | — | Checks the 3 llama-servers, MCP and Qdrant |
 
@@ -310,25 +310,26 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 A follow-up like "how much time do I need to make it?" needs to know what "it" is. It doesn't need the whole chat, so the API carries a few fields from turn to turn instead of replaying the history:
 
 ```
-context = {product?: str, period?: str, agent?: str}    # ~20 tokens
+context = {product?: str, agent?: str}    # ~10 tokens
 ```
 
-- **Built from tool call arguments** (`product`, `period`) and the agent that answered. There is no extra LLM call, and nothing is parsed from the answer text. A value set in this turn replaces the old one.
-- **Held by the client.** `done` returns it, and the next `/chat` sends it back. The API validates it (known product, parseable period, an agent the role has) and drops whatever fails. Access stays in the tools, so a forged context reaches nothing the role can't already reach.
+- **Built from tool call arguments** (`product`) and the agent that answered. There is no extra LLM call, and nothing is parsed from the answer text. A value set in this turn replaces the old one.
+- **Held by the client.** `done` returns it, and the next `/chat` sends it back. The API validates it (known product, an agent the role has) and drops whatever fails. Access stays in the tools, so a forged context reaches nothing the role can't already reach.
 - **A hint, not a filter.** One line goes just before the question (`Context: earlier questions were about Lemon Pie.`), after the system prompt, so the prefix cache still hits. A product named in the question wins (§6).
-- **Router:** a low-confidence question goes to `context.agent` instead of the role's default, when the role has that agent. The refusal check runs first.
 - **Never holds tool results,** so the secret recipe stays out of the memory (§3).
 
 Why not the full history:
 
 | | Full history | Carried context |
 | --- | --- | --- |
-| Tokens per earlier turn | ~300 for the answer, up to ~1.3k more if tool results are replayed | ~20 in total |
+| Tokens per earlier turn | ~300 for the answer, up to ~1.3k more if tool results are replayed | ~10 in total |
 | Fits `-c 4096` (§11) | 1–2 turns, then truncation | Always |
-| Router and `search_docs` | Still see the bare follow-up | Get the agent and the product |
+| `search_docs` | Still sees the bare follow-up | Gets the product |
 | Secret recipe | Sits in the history | Only names are carried |
 
 The cost: a follow-up that depends on the earlier *answer* ("the second step you mentioned") isn't covered. The target is short chats with straight answers, so that is accepted. The eval has two-turn items for it (§13).
+
+Left for later (next steps): a `period` for sales follow-ups, a router fallback to `context.agent` for low-confidence questions, a visible context chip in the UI, and saved conversations.
 
 ---
 
@@ -337,7 +338,7 @@ The cost: a follow-up that depends on the earlier *answer* ("the second step you
 `src/bakers/ui/` (`bakers ui`), themed by `.streamlit/config.toml`. The look came from a throwaway prototype, removed once ported.
 - **Palette:** cream `#FBF6EE`, crust `#9C5A2B`, flour `#F2E8D9`, rye sidebar `#2E2219`, accent `#E0B589`.
 - **Fonts:** Fraunces for headings, Inter for body text.
-- **Sidebar:** user, role badge, the role's agents, **New chat** (clears the turns and the context, keeps the login), logout. Under the input: the hint "each question is answered on its own". Planned (#51): a chip `about: Lemon Pie ✕` showing the carried context (§9) replaces the hint, and ✕ clears it.
+- **Sidebar:** user, role badge, the role's agents, **New chat** (clears the turns and the context, keeps the login), logout. Under the input: the hint "each question is answered on its own" (dropped once #51 lands). The UI keeps the carried context (§9) in session state and doesn't show it.
 - **Answers:**
   - The inline `[doc_id §section]` markers stay in the text.
   - A collapsed **Sources (n)** expander holds one card per source: title, section, collection badge, score, chunk text.
@@ -363,7 +364,7 @@ llama-server -m bge-m3-q8_0.gguf --embeddings -ngl 0 -t 2                       
 llama-server -m bge-reranker-v2-m3-q8_0.gguf --reranking -ngl 0 -t 2                                 # rerank, CPU
 ```
 
-- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + ~20 carried context (§9) + question, `max_tokens: 300` (`config/app.yaml`). No chat history goes into the prompt. A docs answer fits in 2048, but agent runs don't: a recipe from `get_recipe` is up to ~1.3k tokens, and the secret recipe tool returns JSON plus the full text. So the context is `-c 4096`, which costs ~140 MiB of VRAM (3.37 of 4 GiB used).
+- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + ~10 carried context (§9) + question, `max_tokens: 300` (`config/app.yaml`). No chat history goes into the prompt. A docs answer fits in 2048, but agent runs don't: a recipe from `get_recipe` is up to ~1.3k tokens, and the secret recipe tool returns JSON plus the full text. So the context is `-c 4096`, which costs ~140 MiB of VRAM (3.37 of 4 GiB used).
 - **KV cache q8_0:** needed to fit next to the desktop's VRAM use.
 - **Prefix caching** (`cache_prompt`, on by default). Prompt order: stable system prompt → chunks sorted by `doc_id` → question.
 - **Answer cache** (behind a flag):
@@ -432,7 +433,7 @@ All config is validated at startup, so bad config fails fast.
 
 **Eval set:** `eval/questions.yaml`, ~60 items, 70/30 dev/test split.
 - **Gold answers** are `doc_id + section`, plus `must_include` / `must_not_include`, the expected agent and the expected tool.
-- **Groups:** docs 25 · kitchen 10 · sales 10 · adversarial 10 · unanswerable 5. Plus ~6 two-turn follow-up items once the carried context lands (#51): follow-up, topic switch, unrelated question, sales period kept.
+- **Groups:** docs 25 · kitchen 10 · sales 10 · adversarial 10 · unanswerable 5. Plus ~4 two-turn follow-up items once the carried context lands (#51): follow-up, topic switch, unrelated question.
 - **Scoring:**
   - Deterministic checks: hit@3, MRR, tool choice, refusal.
   - An **LLM judge on OpenRouter** (offline `bakers eval` only, temperature 0) grades each answer pass/fail on Correct · Grounded · Role fit · Refusal OK.
