@@ -222,13 +222,13 @@ Don't rely on the `file_0NN` naming pattern (`file_29.docx` breaks it).
 5. If the best reranker score is below **τ** (tuned on the dev split), return a fixed **"not found"** with no LLM call.
 6. Sort the kept chunks by `doc_id`, so the prompt prefix stays stable for prefix caching.
 
-**Follow-ups (#51):** with a carried context (§9), a question that says "it", "that", "they"… and names no known product gets a note after it: `how long does it take?` + `("it" = Lemon Pie)`. The agent passes that product to `search_docs`. A question naming a product gets no note (the named one wins), and neither does one that can't refer back ("what is the fire procedure?"). The API decides that, not the model: on Qwen3-4B, a hint on every question made unrelated questions skip the search or filter by the product.
+**Follow-ups (#51):** with a carried context (§9), a question that says "it", "this", "those", "the recipe", "that one"… and names no known product gets a note after it: `how long does it take?` + `("it" = Lemon Pie)`. The agent passes that product to `search_docs`. A question naming a product gets no note (the named one wins), and neither does one that can't refer back ("what is the procedure that we follow in case of fire?": a bare "that" or "they" is mostly a relative pronoun or people). The API decides that, not the model: on Qwen3-4B, a hint on every question made unrelated questions skip the search or filter by the product.
 
 Answers cite sources as `[doc_id §section]`.
 Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 - v1: answer from the context only, otherwise say "not found"; cite sources; ≤5 sentences; one few-shot example.
 - v2: v1, plus `product` only when the question names one. Questions come alone (no chat history), so "how long does it take?" gets "Which product do you mean?", not a guess. That reply is not `not_found`.
-- v3: v2, plus the `("it" = X)` note names the product. `query` keeps the question's own words (the model otherwise sent only the product name, and missed the section). With no note, "it" still gets "Which product do you mean?".
+- v3: v2 plus one line: the `("it" = X)` note names the product. `query` keeps the question's own words (the model otherwise sent only the product name, and missed the section). v2's wording is kept as is: rewording the "Which product do you mean?" rule made the model guess a product again (2 of 5 runs).
 
 ---
 
