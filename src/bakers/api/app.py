@@ -102,7 +102,7 @@ def build_app(cfg: Config, chat: Chat, jwt_secret: bytes, checks: list[Probe]) -
     async def chat_(body: ChatRequest, auth: Auth) -> AsyncIterator[ServerSentEvent]:
         # A client that leaves cancels this generator, and with it the agent run.
         who, token = auth
-        async for e in chat.stream(body.question, who, token):
+        async for e in chat.stream(body.question, who, token, body.context):
             yield ServerSentEvent(event=e.name, data=e.data)
 
     @app.get("/health")
@@ -132,7 +132,7 @@ async def _up(http: httpx.AsyncClient, url: str) -> bool:
 def default_app(cfg: Config) -> FastAPI:
     from bakers.agents.build import llm
     from bakers.agents.router import Router
-    from bakers.api.chat import JsonLines
+    from bakers.api.chat import JsonLines, product_names
     from bakers.ingest.index import Embedder
 
     s = cfg.settings
@@ -141,5 +141,6 @@ def default_app(cfg: Config) -> FastAPI:
         llm(s.llm_url, cfg.app.max_tokens),
         lambda: Router(cfg.agents, cfg.router, Embedder(s.embed_url)),
         JsonLines(s.logs_dir / "api.jsonl"),
+        products=product_names(s.data_dir / "recipes"),
     )
     return build_app(cfg, chat, (s.secrets_dir / "jwt_secret").read_bytes(), probes(cfg))

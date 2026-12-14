@@ -137,6 +137,7 @@ services:
     ports: ["127.0.0.1:8000:8000"]
     volumes:
       - ./logs:/app/logs   # api.jsonl
+      - ./data/recipes:/app/data/recipes:ro   # product names a follow-up context may carry
     secrets: [jwt_secret]
     healthcheck:
       <<: *bakers-health

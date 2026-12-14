@@ -10,6 +10,12 @@
       ▼
     sources, [not_found], done            (error on timeout or failure)
 
+Follow-ups (SPEC §9): the client sends back the `context` from the last `done`. A known
+product in it becomes one hint line before the question (unless the question names a
+product itself), and `done` returns the product of this turn's tool calls, else the one the
+question names, else the old one.
+Only names from the known list ever get in, so tool results (the secret) never do.
+
 The agent run is a task feeding a queue, so tokens leave as they are generated, and a client
 that goes away cancels the run. Each question writes one JSON line to `logs/api.jsonl`:
 timings, route, tool calls (names and argument names) and token counts. Never tool results,
@@ -25,13 +31,14 @@ import json
 import logging
 import threading
 import time
-from collections.abc import AsyncIterable, AsyncIterator, Callable
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from fastmcp.exceptions import ToolError
+from pydantic import BaseModel, field_validator
 from pydantic_ai import RunContext
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -50,7 +57,8 @@ from bakers.agents.router import Router
 from bakers.api.render import Source, artifact, sources, status
 from bakers.core.auth import Identity
 from bakers.core.config import Config
-from bakers.kitchen.recipes import NO_RECIPE
+from bakers.kitchen.recipes import NO_RECIPE, load_recipes
+from bakers.mcp.docs import mentioned_product, resolve_product
 
 log = logging.getLogger(__name__)
 
@@ -58,8 +66,30 @@ TIMEOUT_MESSAGE = "The answer took too long. Try again, or ask a narrower questi
 ERROR_MESSAGE = "Something went wrong while answering. Try again."
 RECIPE_LOOKUPS = {"get_recipe", "scale_recipe"}
 # The retrieval prompt's reply to a question that names no product ("how long does it
-# take?"): each question comes alone, so there is nothing to search for yet.
+# take?") when there is no carried product either: nothing to search for yet.
 ASK_PRODUCT = "Which product do you mean?"
+
+
+class Context(BaseModel):
+    """What a follow-up may refer to (SPEC §9). Names only, never tool results."""
+
+    model_config = {"extra": "ignore"}  # a field this version doesn't know is dropped
+
+    product: str | None = None
+
+    @field_validator("product", mode="before")
+    @classmethod
+    def _drop_non_text(cls, v: object) -> str | None:
+        return v if isinstance(v, str) else None  # dropped, not a 422 (SPEC §9)
+
+
+def product_names(recipes_dir: Path) -> list[str]:
+    """Recipe titles and the sold product names linked to them: what `context.product` may
+    hold. The secret recipe is never in `recipes_dir`."""
+    recipes = load_recipes(recipes_dir).values()
+    return sorted(
+        {r.product for r in recipes} | {r.sold_product for r in recipes if r.sold_product}
+    )
 
 
 @dataclass(frozen=True)
@@ -80,6 +110,7 @@ class _Run:
     sources: list[Source] = field(default_factory=list)
     searches: list[str] = field(default_factory=list)  # search_docs statuses, in order
     recipe_missed: bool = False  # get/scale_recipe named a recipe that doesn't exist
+    products: list[str] = field(default_factory=list)  # `product` args, in order, unchecked
 
     def ms(self, at: float | None = None) -> int:
         """Milliseconds since the question arrived, until `at` (default: now)."""
@@ -114,8 +145,10 @@ class Chat:
         router: Callable[[], Router],
         logs: JsonLines,
         mcp_url: str | None = None,
+        products: Sequence[str] = (),
     ) -> None:
         self.cfg, self.logs = cfg, logs
+        self.products = list(products)
         self._make_router, self._router = router, None
         self._router_lock = threading.Lock()
         self._agents = {
@@ -129,8 +162,25 @@ class Chat:
                 self._router = self._make_router()
             return self._router
 
-    async def stream(self, question: str, who: Identity, token: str) -> AsyncIterator[Event]:
+    def known(self, name: str | None) -> str | None:
+        """`name` as a known product, or None. Matched like `search_docs` matches it."""
+        try:
+            return resolve_product(name, self.products) if name else None
+        except ToolError:
+            return None
+
+    def prompt(self, question: str, ctx: Context) -> str:
+        """The question, after a hint line naming the carried product. A product the
+        question names wins (SPEC §6), so then there is no hint."""
+        if ctx.product is None or mentioned_product(question, self.products):
+            return question
+        return f"Context: earlier questions were about {ctx.product}.\n{question}"
+
+    async def stream(
+        self, question: str, who: Identity, token: str, context: Context | None = None
+    ) -> AsyncIterator[Event]:
         r = _Run()
+        ctx = Context(product=self.known(context.product if context else None))
         record: dict[str, Any] = {
             "ts": datetime.now(UTC).isoformat(),
             "user": who.user,
@@ -141,7 +191,7 @@ class Chat:
         # timeout there would cancel whoever consumes this stream, not the run.
         deadline = asyncio.get_running_loop().time() + self.cfg.app.timeout_s
         try:
-            async for event in self._answer(question, who, token, r, record, deadline):
+            async for event in self._answer(question, ctx, who, token, r, record, deadline):
                 yield event
         except TimeoutError:
             record["outcome"] = "timeout"
@@ -159,6 +209,7 @@ class Chat:
     async def _answer(
         self,
         question: str,
+        ctx: Context,
         who: Identity,
         token: str,
         r: _Run,
@@ -170,15 +221,17 @@ class Chat:
         routing = asyncio.to_thread(lambda: self.router().route(question, role))
         route = await asyncio.wait_for(routing, deadline - loop.time())
         record["route"] = {"agent": route.agent, "reason": route.reason, "score": route.score}
+        record["context"] = ctx.product  # a known name, never a tool result
+        kept = ctx.model_dump(exclude_none=True)  # no agent ran: the context stays as it was
         if route.reason == "smalltalk":
             record |= {"outcome": "smalltalk", "requests": 0}
             yield Event("token", role.greeting)
-            yield Event("done", {"agent": None, "partial": False, "cached": False})
+            yield Event("done", {"agent": None, "partial": False, "cached": False, "context": kept})
             return
         if route.agent is None:
             record["outcome"] = "refusal"
             yield Event("refusal", {"message": self.cfg.router.refusal})
-            yield Event("done", {"agent": None, "partial": False, "cached": False})
+            yield Event("done", {"agent": None, "partial": False, "cached": False, "context": kept})
             return
 
         # The run feeds a queue, so tokens leave as they are generated. It ends with its
@@ -195,7 +248,7 @@ class Chat:
                 answer = await run(
                     self._agents[who.role],
                     entry,
-                    question,
+                    self.prompt(question, ctx),
                     token,
                     role.persona,
                     self.cfg.app.max_llm_requests,
@@ -231,7 +284,13 @@ class Chat:
             yield Event("sources", [s.model_dump(exclude_none=True) for s in r.sources])
         if found_nothing:
             yield Event("not_found", {})
+        # The last product a tool was called with this turn, else one the question names
+        # (the model may filter without it), else the one carried in.
+        named = (p for name in reversed(r.products) if (p := self.known(name)))
+        mentioned = mentioned_product(question, self.products)
+        out = Context(product=next(named, None) or mentioned or ctx.product)
         record |= {
+            "context": out.product,
             "outcome": "not_found" if found_nothing else "answer",
             "agent": answer.agent,
             "partial": answer.partial,
@@ -240,7 +299,15 @@ class Chat:
             "input_tokens": answer.usage.input_tokens,
             "output_tokens": answer.usage.output_tokens,
         }
-        yield Event("done", {"agent": answer.agent, "partial": answer.partial, "cached": False})
+        yield Event(
+            "done",
+            {
+                "agent": answer.agent,
+                "partial": answer.partial,
+                "cached": False,
+                "context": out.model_dump(exclude_none=True),
+            },
+        )
 
 
 def _translate(depth: int, e: AgentStreamEvent, r: _Run) -> list[Event]:
@@ -255,14 +322,17 @@ def _translate(depth: int, e: AgentStreamEvent, r: _Run) -> list[Event]:
                 r.first_token = time.perf_counter()
             return [Event("token", text)]
         case FunctionToolCallEvent(part=call):
+            args = call.args_as_dict()
             r.tools.append(
                 {
                     "tool": call.tool_name,
                     "depth": depth,
-                    "args": sorted(call.args_as_dict()),  # names only: values may quote the secret
+                    "args": sorted(args),  # names only: values may quote the secret
                     "at_ms": r.ms(),
                 }
             )
+            if isinstance(product := args.get("product"), str):
+                r.products.append(product)
             return [Event("status", {"message": status(call.tool_name)})]
         case FunctionToolResultEvent(part=ToolReturnPart(tool_name=tool, content=dict() as result)):
             if tool == "search_docs":
@@ -283,4 +353,10 @@ class ChatRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
     question: str
+    context: Context | None = None  # the last `done`'s, sent back (SPEC §9)
     conversation_id: str | None = None  # accepted but unused: saved chats are out of scope for v1
+
+    @field_validator("context", mode="before")
+    @classmethod
+    def _drop_bad_context(cls, v: object) -> object:
+        return v if isinstance(v, dict) else None  # dropped, not a 422 (SPEC §9)
