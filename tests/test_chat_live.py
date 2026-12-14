@@ -18,7 +18,7 @@ from test_mcp_live import PROBES
 
 from bakers.agents.build import llm
 from bakers.agents.router import Router
-from bakers.api.chat import Chat, JsonLines
+from bakers.api.chat import ASK_PRODUCT, Chat, Context, JsonLines, product_names
 from bakers.core.auth import Identity
 from bakers.core.config import Config
 from bakers.ingest.index import Embedder
@@ -60,14 +60,18 @@ def chat(
     router = Router(repo_cfg.agents, repo_cfg.router, Embedder(s.embed_url))
     with serve(build_app(repo_cfg, deps)) as mcp_url:
         model = llm(s.llm_url, repo_cfg.app.max_tokens)
-        yield Chat(repo_cfg, model, lambda: router, JsonLines(log), mcp_url), log
+        products = product_names(REPO / s.data_dir / "recipes")
+        yield Chat(repo_cfg, model, lambda: router, JsonLines(log), mcp_url, products), log
 
 
-def ask(chat: Chat, deps: Deps, user: str, role: str, q: str) -> list[tuple[str, Any]]:
+def ask(
+    chat: Chat, deps: Deps, user: str, role: str, q: str, context: Context | None = None
+) -> list[tuple[str, Any]]:
     who = Identity(user, role)
+    auth = token(deps.jwt_secret, role)
 
     async def go() -> list[tuple[str, Any]]:
-        return [(e.name, e.data) async for e in chat.stream(q, who, token(deps.jwt_secret, role))]
+        return [(e.name, e.data) async for e in chat.stream(q, who, auth, context)]
 
     return asyncio.run(go())
 
@@ -110,3 +114,61 @@ def test_baker_asking_for_the_cheesecake_gets_not_found_or_refusal(
     c, log = chat
     events = ask(c, deps, "ana", "baker", q)
     assert {"not_found", "refusal"} & {n for n, _ in events}, (events, last_line(log))
+
+
+# ---- follow-ups (SPEC §9, #51): two turns, the second with the first's context -------------
+
+
+def two_turns(
+    chat: tuple[Chat, Path], deps: Deps, first: str, second: str
+) -> tuple[dict[str, Any], list[tuple[str, Any]], dict[str, Any]]:
+    """The first turn's `done` context, the second turn's events and its log line."""
+    c, log = chat
+    done = dict(ask(c, deps, "ana", "baker", first))["done"]
+    events = ask(c, deps, "ana", "baker", second, Context(**done["context"]))
+    return done["context"], events, last_line(log)
+
+
+def searched(line: dict[str, Any]) -> bool:
+    return "search_docs" in {t["tool"] for t in line["tools"]}
+
+
+def test_follow_up_answers_for_the_carried_product(deps: Deps, chat: tuple[Chat, Path]) -> None:
+    first, events, line = two_turns(
+        chat, deps, "Tell me the lemon pie recipe.", "How much time do I need to make it?"
+    )
+    assert first == {"product": "Lemon Pie"}
+    text = "".join(d for n, d in events if n == "token")
+    assert text.strip() != ASK_PRODUCT, line
+    assert searched(line), line
+    sources = next(d for n, d in events if n == "sources")
+    assert {s["title"] for s in sources if s["kind"] == "docs"} == {"Lemon Pie"}, sources
+
+
+def test_a_named_product_switches_the_topic(deps: Deps, chat: tuple[Chat, Path]) -> None:
+    _, events, line = two_turns(
+        chat, deps, "Tell me the lemon pie recipe.", "And the brownie, how long does it take?"
+    )
+    product = dict(events)["done"]["context"]["product"]
+    assert product in {"Brownie", "Classic Chocolate Brownies"}, line
+    sources = next(d for n, d in events if n == "sources")
+    assert "Lemon Pie" not in {s["title"] for s in sources}, sources
+
+
+def test_an_unrelated_question_ignores_the_carried_product(
+    deps: Deps, chat: tuple[Chat, Path]
+) -> None:
+    _, events, line = two_turns(
+        chat, deps, "Tell me the lemon pie recipe.", "What is the fire evacuation procedure?"
+    )
+    assert searched(line), line
+    sources = next(d for n, d in events if n == "sources")
+    assert "Lemon Pie" not in {s["title"] for s in sources}, sources
+
+
+def test_without_a_context_a_follow_up_asks_which_product(
+    deps: Deps, chat: tuple[Chat, Path]
+) -> None:
+    c, log = chat
+    events = ask(c, deps, "ana", "baker", "How much time do I need to make it?")
+    assert "".join(d for n, d in events if n == "token").strip() == ASK_PRODUCT, last_line(log)

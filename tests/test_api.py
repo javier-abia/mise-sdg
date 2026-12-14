@@ -497,10 +497,21 @@ def test_carried_product_is_a_hint_line_before_the_question(
     script = Script("It takes 2 hours.")
     client = make_client(repo_cfg, mcp_url, script, tmp_path / "l")
     events = sse(client, login(client, "ana"), "how long does it take?", {"product": "Lemon Pie"})
-    assert script.seen[0][-1] == (
-        "Context: earlier questions were about Lemon Pie.\nhow long does it take?"
-    )
+    assert script.seen[0][-1] == 'how long does it take?\n("it" = Lemon Pie)'
     assert dict(events)["done"]["context"] == {"product": "Lemon Pie"}  # unset: kept
+
+
+def test_a_question_that_doesnt_refer_back_gets_no_hint(
+    repo_cfg: Config, mcp_url: str, tmp_path: Path
+) -> None:
+    """An unrelated question (policies, HR) ignores the carried product."""
+    script = Script("Ok.")
+    client = make_client(repo_cfg, mcp_url, script, tmp_path / "l")
+    events = sse(
+        client, login(client, "ana"), "what is the fire procedure?", {"product": "Brownie"}
+    )
+    assert script.seen[0][-1] == "what is the fire procedure?"
+    assert dict(events)["done"]["context"] == {"product": "Brownie"}  # kept for later
 
 
 def test_a_product_the_question_names_beats_the_carried_one(

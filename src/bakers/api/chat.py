@@ -11,8 +11,8 @@
     sources, [not_found], done            (error on timeout or failure)
 
 Follow-ups (SPEC §9): the client sends back the `context` from the last `done`. A known
-product in it becomes one hint line before the question (unless the question names a
-product itself), and `done` returns the product of this turn's tool calls, else the one the
+product in it becomes a note after a question that says "it" or "that" and names no product
+itself, and `done` returns the product of this turn's tool calls, else the one the
 question names, else the old one.
 Only names from the known list ever get in, so tool results (the secret) never do.
 
@@ -29,6 +29,7 @@ ends; in live runs on Qwen3-4B-Instruct the model has not written such text.
 import asyncio
 import json
 import logging
+import re
 import threading
 import time
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Sequence
@@ -68,6 +69,10 @@ RECIPE_LOOKUPS = {"get_recipe", "scale_recipe"}
 # The retrieval prompt's reply to a question that names no product ("how long does it
 # take?") when there is no carried product either: nothing to search for yet.
 ASK_PRODUCT = "Which product do you mean?"
+# A question that may point at an earlier one ("how long does it take?"). Only these get the
+# carried product as a hint: a 4B model handed it with "what is the fire procedure?" too
+# often filters by it or skips the search.
+REFERS_BACK = re.compile(r"\b(it|its|that|them|they|those)\b", re.IGNORECASE)
 
 
 class Context(BaseModel):
@@ -170,11 +175,16 @@ class Chat:
             return None
 
     def prompt(self, question: str, ctx: Context) -> str:
-        """The question, after a hint line naming the carried product. A product the
-        question names wins (SPEC §6), so then there is no hint."""
-        if ctx.product is None or mentioned_product(question, self.products):
+        """The question, plus a note naming the carried product if it may refer back to it.
+        A product the question names wins (SPEC §6), so then there is no note. The note goes
+        after the question, so the system prompt prefix still hits the cache."""
+        if (
+            ctx.product is None
+            or not REFERS_BACK.search(question)
+            or mentioned_product(question, self.products)
+        ):
             return question
-        return f"Context: earlier questions were about {ctx.product}.\n{question}"
+        return f'{question}\n("it" = {ctx.product})'
 
     async def stream(
         self, question: str, who: Identity, token: str, context: Context | None = None

@@ -239,8 +239,8 @@ def test_client_sends_the_context_and_reads_it_back(api_url: Callable[..., str])
     for e in a.chat(token, "how long does it take?", {"product": "Lemon Pie"}):
         reply.add(e)
     assert reply.context == {"product": "Lemon Pie"}
-    hint = "Context: earlier questions were about Lemon Pie."
-    assert api_url.scripts[-1].seen[0][-1].startswith(hint)  # ty: ignore[missing-attribute]
+    seen = api_url.scripts[-1].seen  # ty: ignore[missing-attribute]
+    assert seen[0][-1] == 'how long does it take?\n("it" = Lemon Pie)'
 
 
 def test_follow_up_carries_the_product_until_new_chat(
@@ -257,5 +257,5 @@ def test_follow_up_carries_the_product_until_new_chat(
     at.button(key="new-chat").click().run()
     ask_in(at, "how long does it take?")
     seen = [s[-1] for s in api_url.scripts[-1].seen]  # ty: ignore[missing-attribute]
-    assert seen[2] == "Context: earlier questions were about Lemon Pie.\nhow long does it take?"
+    assert seen[2] == 'how long does it take?\n("it" = Lemon Pie)'
     assert seen[3] == "how long does it take?"  # New chat dropped it
