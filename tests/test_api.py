@@ -24,7 +24,7 @@ from test_mcp import JWT, MARKER, deps  # noqa: F401 (fixture)
 
 from bakers.agents.router import Route, Router
 from bakers.api.app import Probe, build_app
-from bakers.api.chat import Chat, JsonLines
+from bakers.api.chat import ASK_PRODUCT, Chat, JsonLines
 from bakers.core.auth import Identity, issue_token, verify_token
 from bakers.core.config import Config, Role
 from bakers.mcp import server
@@ -244,6 +244,17 @@ def test_retrieval_without_a_hit_is_not_found(
     client = make_client(repo_cfg, mcp_url, Script("Not found in the documents."), tmp_path / "l")
     events = sse(client, login(client, "ana"), "who won the cup?")
     assert names(events) == ["token", "not_found", "done"]
+
+
+def test_retrieval_asking_which_product_is_shown_not_not_found(
+    repo_cfg: Config, mcp_url: str, tmp_path: Path
+) -> None:
+    """Naming no product ("how long does it take?"): the agent asks back, without a search.
+    That is an answer, not not_found."""
+    client = make_client(repo_cfg, mcp_url, Script(ASK_PRODUCT), tmp_path / "l")
+    events = sse(client, login(client, "ana"), "how long does it take?")
+    assert names(events) == ["token", "done"]
+    assert answer(events) == ASK_PRODUCT
 
 
 def test_kitchen_with_no_such_recipe_is_not_found(

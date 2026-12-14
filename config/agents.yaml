@@ -11,7 +11,7 @@ router:
 agents:
   retrieval:
     description: Answers from the bakery's documents (recipes, procedures, policies), with sources.
-    prompt: prompts/retrieval.v1.md
+    prompt: prompts/retrieval.v2.md
     mcp: [docs]
     examples:
       - What allergens does the lemon pie contain?
