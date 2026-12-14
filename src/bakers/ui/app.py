@@ -5,7 +5,8 @@ Theme: .streamlit/config.toml. Every answer comes from the API: the JWT stays in
 
 State: `token`, `me`, and `turns`, a list of questions with their folded `Reply`. A turn
 whose reply is None is asked on this run; Retry clears a failed reply so it is asked again.
-New chat empties `turns` and keeps the login; Log out clears everything.
+New chat empties `turns` and keeps the login; Log out clears everything. The follow-up
+context (SPEC §9) is not kept apart: it is the last answered turn's, so New chat clears it.
 """
 
 import re
@@ -76,7 +77,6 @@ QUAD_COLOR = {"star": "#5E7A3A", "fix": "#C9822B", "keep": "#9C5A2B", "review": 
 CITATION = re.compile(r"\[([^\[\]\n]+?§[^\[\]\n]+?)\]")
 
 NOT_FOUND = ":material/search_off: I couldn't find that in your documents."
-HINT = "Each question is answered on its own."
 
 
 @dataclass
@@ -93,6 +93,14 @@ def api() -> Api:
 def logout() -> None:
     st.session_state.clear()
     st.rerun()
+
+
+def carried(turns: list[Turn]) -> dict[str, Any] | None:
+    """The context to send with the next question: the last `done`'s. A failed answer has
+    none, so the one before it carries on."""
+    return next(
+        (t.reply.context for t in reversed(turns) if t.reply and t.reply.context is not None), None
+    )
 
 
 def new_chat() -> None:
@@ -257,7 +265,8 @@ def ask(turn: Turn) -> None:
     status = slot.status("Thinking…", expanded=False)
 
     def tokens() -> Iterator[str]:
-        for e in api().chat(st.session_state.token, turn.question):
+        context = carried(st.session_state.turns)
+        for e in api().chat(st.session_state.token, turn.question, context):
             reply.add(e)
             if e.name == "status":
                 status.update(label=e.data["message"].capitalize())
@@ -348,7 +357,6 @@ def chat_page() -> None:
 
     with st.bottom:
         question = st.chat_input("Ask Mise…")
-        st.caption(HINT)
     if question and question.strip():
         turns.append(Turn(question.strip()))
         st.rerun()
