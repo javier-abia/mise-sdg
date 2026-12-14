@@ -168,6 +168,24 @@ def api(
 
 
 @app.command()
+def ui(
+    host: Annotated[str, typer.Option(help="Bind address.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Port.")] = 8501,
+) -> None:
+    """Serve Mise, the Streamlit UI (talks to the API at BAKERS_API_URL)."""
+    import sys
+    from importlib.util import find_spec
+
+    from streamlit.web import cli as streamlit
+
+    spec = find_spec("bakers.ui.app")  # not imported: the module is the page itself
+    script = spec.origin if spec else None
+    assert script, "bakers.ui.app not found"
+    sys.argv = ["streamlit", "run", script, "--server.address", host, "--server.port", str(port)]
+    streamlit.main()
+
+
+@app.command()
 def ask(
     ctx: typer.Context,
     question: str,

@@ -307,10 +307,10 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 
 ## 10. UI (Mise)
 
-The look is settled in `prototype/mise/`. Copy it, don't redesign it.
+`src/bakers/ui/` (`bakers ui`), themed by `.streamlit/config.toml`. The look came from a throwaway prototype, removed once ported.
 - **Palette:** cream `#FBF6EE`, crust `#9C5A2B`, flour `#F2E8D9`, rye sidebar `#2E2219`, accent `#E0B589`.
 - **Fonts:** Fraunces for headings, Inter for body text.
-- **Sidebar:** user, role badge, the role's agents, logout. Under the input: the hint "each question is answered on its own".
+- **Sidebar:** user, role badge, the role's agents, **New chat** (clears the turns, keeps the login), logout. Under the input: the hint "each question is answered on its own".
 - **Answers:**
   - The inline `[doc_id §section]` markers stay in the text.
   - A collapsed **Sources (n)** expander holds one card per source: title, section, collection badge, score, chunk text.

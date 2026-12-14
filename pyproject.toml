@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Role-aware RAG + agents assistant for a bakery (SDG technical test)"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "altair>=6.4.0",
     "bcrypt>=5.1.0",
     "cryptography>=51.0.1",
     "duckdb>=2.0.1",
@@ -11,12 +12,14 @@ dependencies = [
     "fastmcp>=4.2.8",
     "firecrawl-anydoc>=0.2.5",
     "httpx>=0.29.0",
+    "pandas>=3.1.2",
     "pydantic>=2.14.4",
     "pydantic-ai-slim[mcp,openai]>=2.77.0",
     "pydantic-settings>=2.16.4",
     "pyjwt>=2.15.1",
     "pyyaml>=6.0.4",
     "qdrant-client>=1.20.0",
+    "streamlit>=1.68.0",
     "typer>=0.29.3",
     "uvicorn>=0.56.0",
 ]
@@ -42,14 +45,11 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = ["prototype"]
 force-exclude = true
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
-
-[tool.ty.src]
-exclude = ["prototype"]
+allowed-confusables = ["×"]  # "rating × revenue" in UI copy
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
