@@ -21,6 +21,7 @@ RUN uv sync --locked --no-dev --no-install-project
 COPY src ./src
 COPY config ./config
 COPY prompts ./prompts
+COPY .streamlit ./.streamlit
 RUN uv sync --locked --no-dev
 
 ENTRYPOINT ["bakers"]

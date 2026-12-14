@@ -146,6 +146,23 @@ services:
       llm: { condition: service_healthy }
       embed: { condition: service_healthy }
 
+  ui:
+    # Mise, the Streamlit UI (SPEC §10). Holds no secrets: it only calls the api with the
+    # user's JWT, server side.
+    image: bakers
+    command: ui --host 0.0.0.0 --port 8501
+    restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      BAKERS_API_URL: http://api:8000
+      HOME: /tmp   # streamlit writes ~/.streamlit
+    ports: ["127.0.0.1:8501:8501"]
+    healthcheck:
+      <<: *bakers-health
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8501/_stcore/health', timeout=2)"]
+    depends_on:
+      api: { condition: service_healthy }
+
 secrets:
   fernet_key:
     file: ./secrets/fernet_key

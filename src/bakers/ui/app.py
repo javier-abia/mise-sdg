@@ -1,7 +1,7 @@
 """Mise, the Streamlit UI (SPEC §10). Run with `bakers ui`.
 
-The look is the prototype's (prototype/mise/). Every answer comes from the API: the JWT stays
-in `st.session_state`, and this server calls the API with httpx (no browser → API calls).
+Theme: .streamlit/config.toml. Every answer comes from the API: the JWT stays in
+`st.session_state`, and this server calls the API with httpx (no browser → API calls).
 
 State: `token`, `me`, and `turns`, a list of questions with their folded `Reply`. A turn
 whose reply is None is asked on this run; Retry clears a failed reply so it is asked again.

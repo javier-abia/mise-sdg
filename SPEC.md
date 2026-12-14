@@ -307,7 +307,7 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 
 ## 10. UI (Mise)
 
-The look is settled in `prototype/mise/`. Copy it, don't redesign it.
+`src/bakers/ui/` (`bakers ui`), themed by `.streamlit/config.toml`. The look came from a throwaway prototype, removed once ported.
 - **Palette:** cream `#FBF6EE`, crust `#9C5A2B`, flour `#F2E8D9`, rye sidebar `#2E2219`, accent `#E0B589`.
 - **Fonts:** Fraunces for headings, Inter for body text.
 - **Sidebar:** user, role badge, the role's agents, logout. Under the input: the hint "each question is answered on its own".

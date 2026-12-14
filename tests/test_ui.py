@@ -1,6 +1,7 @@
 """Mise's API client, and the app itself in Streamlit's AppTest, both against the real API
 app served over HTTP with a scripted model. Asserts what a user sees."""
 
+import os
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from pathlib import Path
@@ -192,3 +193,21 @@ def test_logout_returns_to_login(app_at: Callable[..., AppTest]) -> None:
     at.sidebar.button[0].click().run()
     assert not at.chat_input
     assert at.text_input
+
+
+def test_api_down_is_a_red_box_with_retry(
+    app_at: Callable[..., AppTest], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at = log_in(app_at("Back up."), "sam")
+    up = os.environ["BAKERS_API_URL"]
+    monkeypatch.setenv("BAKERS_API_URL", "http://127.0.0.1:9")  # nothing listens there
+    st.cache_resource.clear()
+    ask_in(at, "q")
+    assert [e.value for e in at.error] == [UNREACHABLE]
+    assert at.button(key="retry-0")
+
+    monkeypatch.setenv("BAKERS_API_URL", up)  # the API is back
+    st.cache_resource.clear()
+    at.button(key="retry-0").click().run()
+    assert not at.error
+    assert "Back up." in markdown(at)
