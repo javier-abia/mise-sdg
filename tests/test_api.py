@@ -39,12 +39,15 @@ PASSWORDS = {"ana": "croissant", "sam": "receipts", "helen": "rota", "carla": "c
 
 
 class FixedRouter(Router):
-    """Sends every question to the role's default agent, or refuses ones saying 'refuse'."""
+    """Sends every question to the role's default agent, refuses ones saying 'refuse', and
+    takes 'hi' as small talk."""
 
     def __init__(self) -> None:
         pass
 
     def route(self, question: str, role: Role) -> Route:
+        if question == "hi":
+            return Route(None, "smalltalk")
         if "refuse" in question:
             return Route(None, "refused", 0.9)
         return Route(role.default, "default")
@@ -236,6 +239,25 @@ def test_refusal_needs_no_llm(repo_cfg: Config, mcp_url: str, tmp_path: Path) ->
     assert names(events) == ["refusal", "done"]
     assert dict(events)["refusal"]["message"] == repo_cfg.router.refusal
     assert script.steps == ["should not be called"]
+
+
+@pytest.mark.parametrize("user", ["ana", "sam", "helen", "carla"])
+def test_smalltalk_gets_the_greeting_without_llm(
+    repo_cfg: Config, mcp_url: str, tmp_path: Path, user: str
+) -> None:
+    """'hi' to a documents-only default agent used to come back as not_found (#50)."""
+    log = tmp_path / "api.jsonl"
+    script = Script("should not be called")
+    client = make_client(repo_cfg, mcp_url, script, log)
+    events = sse(client, login(client, user), "hi")
+    assert names(events) == ["token", "done"]
+    role = repo_cfg.users[user].role
+    assert answer(events) == repo_cfg.roles[role].greeting
+    assert dict(events)["done"]["agent"] is None
+    assert script.steps == ["should not be called"]
+    rec = json.loads(log.read_text())
+    assert rec["outcome"] == "smalltalk" and rec["requests"] == 0
+    assert rec["route"]["reason"] == "smalltalk"
 
 
 def test_retrieval_without_a_hit_is_not_found(

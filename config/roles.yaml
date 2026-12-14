@@ -1,7 +1,30 @@
 # Who can reach which agents and collections. Enforced in code, never by the LLM (SPEC §3).
-# persona paths are relative to the repo root.
+# persona paths are relative to the repo root. `greeting` answers small talk ("hi",
+# "thanks", "what can you do?") with no LLM call; it names only this role's own areas.
 roles:
-  baker:     { collections: [bakery, general],               agents: [retrieval, kitchen],                   default: retrieval, persona: prompts/persona/baker.md }
-  sales:     { collections: [],                              agents: [sales],                                default: sales,     persona: prompts/persona/sales.md }
-  hr:        { collections: [hr, general],                   agents: [retrieval],                            default: retrieval, persona: prompts/persona/hr.md }
-  cofounder: { collections: [bakery, hr, general, strategy], agents: [assistant, retrieval, sales, kitchen], default: assistant, persona: prompts/persona/cofounder.md, secret_access: true, route: false }
+  baker:
+    collections: [bakery, general]
+    agents: [retrieval, kitchen]
+    default: retrieval
+    persona: prompts/persona/baker.md
+    greeting: "Hi! I can help with recipes, scaling them, unit conversions, allergens and the bakery's procedures. Try: \"Scale the apple pie for 20 people.\""
+  sales:
+    collections: []
+    agents: [sales]
+    default: sales
+    persona: prompts/persona/sales.md
+    greeting: "Hi! I can help with sales figures, reports and customer ratings. Try: \"What were the best-selling products last month?\""
+  hr:
+    collections: [hr, general]
+    agents: [retrieval]
+    default: retrieval
+    persona: prompts/persona/hr.md
+    greeting: "Hi! I can answer questions about HR policies and company procedures, with sources. Try: \"How many vacation days do employees get?\""
+  cofounder:
+    collections: [bakery, hr, general, strategy]
+    agents: [assistant, retrieval, sales, kitchen]
+    default: assistant
+    persona: prompts/persona/cofounder.md
+    greeting: "Hi! I can connect documents, sales and recipes across the business. Try: \"Which of our best-selling products contain nuts?\""
+    secret_access: true
+    route: false

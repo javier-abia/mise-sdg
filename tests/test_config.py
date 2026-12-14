@@ -31,7 +31,7 @@ def test_committed_config_is_valid(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_default_agent_must_be_allowed(config_dir: Path) -> None:
     roles = config_dir / "roles.yaml"
-    roles.write_text(roles.read_text().replace("default: sales,", "default: kitchen,"))
+    roles.write_text(roles.read_text().replace("default: sales\n", "default: kitchen\n"))
     with pytest.raises(ConfigError, match="default agent 'kitchen'"):
         load_config()
 
@@ -40,8 +40,8 @@ def test_unrouted_role_needs_a_default_that_reaches_its_agents(config_dir: Path)
     roles = config_dir / "roles.yaml"
     roles.write_text(
         roles.read_text().replace(
-            "default: retrieval, persona: prompts/persona/baker.md }",
-            "default: retrieval, persona: prompts/persona/baker.md, route: false }",
+            "persona: prompts/persona/baker.md\n",
+            "persona: prompts/persona/baker.md\n    route: false\n",
         )
     )
     with pytest.raises(ConfigError, match=r"route: false.*can't reach \['kitchen'\]"):
@@ -107,6 +107,21 @@ def test_bad_router_keyword_is_rejected(config_dir: Path) -> None:
     agents = config_dir / "agents.yaml"
     agents.write_text(agents.read_text().replace(r"- \bscale\b", "- '(scale'"))
     with pytest.raises(ConfigError, match="keyword"):
+        load_config()
+
+
+def test_bad_smalltalk_pattern_is_rejected(config_dir: Path) -> None:
+    agents = config_dir / "agents.yaml"
+    agents.write_text(agents.read_text().replace("  smalltalk:\n", "  smalltalk:\n    - '(hi'\n"))
+    with pytest.raises(ConfigError, match="smalltalk"):
+        load_config()
+
+
+def test_role_without_greeting_is_rejected(config_dir: Path) -> None:
+    roles = config_dir / "roles.yaml"
+    lines = roles.read_text().splitlines(keepends=True)
+    roles.write_text("".join(line for line in lines if "greeting:" not in line))
+    with pytest.raises(ConfigError, match="greeting"):
         load_config()
 
 

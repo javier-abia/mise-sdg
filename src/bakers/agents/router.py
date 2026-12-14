@@ -1,5 +1,9 @@
 """Router (SPEC §4): question → one of the role's agents, or a fixed refusal. No LLM call.
 
+0. Small talk ("hi", "thanks!", "what can you do?"), a whole message matching one of
+   `router.smalltalk`, gets the role's fixed greeting: no agent, no LLM call. Below
+   `min_similarity` it would reach the default agent, and a documents-only agent can only
+   say "not found".
 1. Keyword overrides ("for 12 people", "in grams" → kitchen), in agents.yaml order, for
    the role's own agents only. A keyword of an agent the role lacks proves nothing ("pay
    scale" is no recipe), so similarity decides those.
@@ -26,8 +30,8 @@ from bakers.mcp.docs import Embed
 
 @dataclass(frozen=True)
 class Route:
-    agent: str | None  # None: refused
-    reason: Literal["keyword", "similarity", "default", "refused", "entry"]
+    agent: str | None  # None: refused, or small talk
+    reason: Literal["smalltalk", "keyword", "similarity", "default", "refused", "entry"]
     score: float | None = None  # best similarity, when computed
 
 
@@ -39,6 +43,7 @@ def _unit(v: Sequence[float]) -> list[float]:
 class Router:
     def __init__(self, agents: Mapping[str, AgentSpec], spec: RouterSpec, embed: Embed) -> None:
         self._spec, self._embed = spec, embed
+        self._smalltalk = [re.compile(p, re.IGNORECASE) for p in spec.smalltalk]
         self._keywords = [
             (name, re.compile(k, re.IGNORECASE)) for name, a in agents.items() for k in a.keywords
         ]
@@ -62,6 +67,8 @@ class Router:
         return r
 
     def _route(self, question: str, role: Role) -> Route:
+        if any(p.search(question.strip()) for p in self._smalltalk):
+            return Route(None, "smalltalk")
         for name, pattern in self._keywords:
             if name in role.agents and pattern.search(question):
                 return Route(name, "keyword")

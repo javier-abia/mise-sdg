@@ -7,6 +7,14 @@ router:
   # in-scope ones >= 0.63 when they pick the right agent.
   min_similarity: 0.6
   refusal: "Sorry, I can't help with that. Ask me about something in your area."
+  # Small talk: a whole message matching one of these gets the role's `greeting`
+  # (roles.yaml), with no LLM call. Anchored at both ends, so "hi, how long does the dough
+  # rest?" still routes. Not similarity examples: off-topic questions sit just under
+  # min_similarity, and a greeting example would pull short real questions.
+  smalltalk:
+    - '^\W*(hi|hello|hey|good (morning|afternoon|evening))( there)?(\W+(hi|hello|hey|good (morning|afternoon|evening))( there)?)*\W*$'
+    - '^\W*(thanks|thank you|thx|cheers)( (so|very) much| a lot)?\W*$'
+    - '^\W*((hi|hello|hey)\W+)?(what can you (do|help( me)? with)|how can you help( me)?)\W*$'
 
 agents:
   retrieval:

@@ -113,6 +113,7 @@ Each agent is defined in config (`config/agents.yaml`: system prompt, MCP paths,
 **Why agents.** An agent is one area: a focused prompt and the fewest tools. Roles are built from agents. An agent asks another only when the other does reasoning it shouldn't repeat, or keeps bulky text out of its context. Today only retrieval qualifies (its chunks and citation rules). Where a tool only returns data, the caller uses the MCP tool directly. A/B on Qwen3-4B: each delegation cost ~2 requests and 10–15 s, and cut cross-area answers short. Full reasoning in the design notes.
 
 **Router.** It filters to the role's agents first. It then matches the question with bge-m3 against ~5–10 example questions per agent, plus keyword overrides ("for N people", "in grams" → kitchen). There is no LLM call.
+- Small talk ("hi", "thanks!", "what can you do?") gets the role's fixed `greeting` (`config/roles.yaml`), checked before everything else.
 - A confident match to a forbidden agent gets a fixed refusal.
 - A low-confidence match goes to the role's `default` agent.
 - Implementation notes:
@@ -121,6 +122,7 @@ Each agent is defined in config (`config/agents.yaml`: system prompt, MCP paths,
   - Keyword overrides apply to the role's own agents only. A forbidden agent's keyword proves nothing ("pay scale" is no recipe), so similarity decides.
   - A role with `route: false` (the co-founder) still gets the refusal check, but every question it may ask starts at its `default` agent, which must reach the role's other agents. A cross-area question routed to one specialist can only answer half of it (an A/B run sent "brownie sales and allergens" to sales, which had no allergens).
   - A delegate tool is `ask_<agent>`, described by the agent's `description`.
+  - Small talk is `router.smalltalk` in `config/agents.yaml`: regexes anchored at both ends, so a greeting that carries a question ("hi, how long does the dough rest?") still routes. The API streams the role's `greeting` as the answer, then `done` with `agent: null`, and logs `outcome: smalltalk`, `requests: 0`. Without it, greetings scored ≤ 0.55 and went to the default agent, and a documents-only agent could only answer "not found" (#50). The greeting is per role, never built from agent descriptions, so it names only that role's areas (like the refusal). Greetings are not similarity examples: off-topic questions sit just under `min_similarity`, and a greeting example would pull short real questions.
 
 **Limits.**
 - At most **5 LLM requests per question** (PydanticAI `UsageLimits`). When the limit is hit, the agent answers with what it has and `partial: true`.

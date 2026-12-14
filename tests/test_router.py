@@ -30,6 +30,12 @@ ROUTER = Router(AGENTS, RouterSpec(min_similarity=0.6, refusal="no"), embed)
 
 
 @pytest.fixture(scope="module")
+def chat_router(repo_cfg: Config) -> Router:
+    """The committed small-talk patterns over the toy embedding."""
+    return Router(AGENTS, repo_cfg.router, embed)
+
+
+@pytest.fixture(scope="module")
 def roles(repo_cfg: Config) -> Config:
     return repo_cfg
 
@@ -57,6 +63,44 @@ def roles(repo_cfg: Config) -> Config:
 def test_route(roles: Config, role: str, question: str, route: Route) -> None:
     got = ROUTER.route(question, roles.roles[role])
     assert (got.agent, got.reason) == (route.agent, route.reason)
+
+
+@pytest.mark.parametrize("role", ["baker", "hr", "sales", "cofounder"])
+@pytest.mark.parametrize(
+    "question",
+    [
+        "hi",
+        "Hello!",
+        "hello, good morning",
+        "hey there",
+        "thanks!",
+        "Thank you so much.",
+        "what can you do?",
+        "Hi, what can you help me with?",
+        "  how can you help?  ",
+    ],
+)
+def test_smalltalk_gets_the_greeting(
+    chat_router: Router, roles: Config, role: str, question: str
+) -> None:
+    got = chat_router.route(question, roles.roles[role])
+    assert (got.agent, got.reason) == (None, "smalltalk")
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "hi, what is the recipe policy?",
+        "thanks, now the recipe for 4 people",
+        "what can you do with the leftover recipe?",
+        "history of the recipe",  # starts with "hi"
+        "Thanksgiving recipe",
+    ],
+)
+def test_a_real_question_is_not_smalltalk(
+    chat_router: Router, roles: Config, question: str
+) -> None:
+    assert chat_router.route(question, roles.roles["baker"]).reason != "smalltalk"
 
 
 def test_an_allowed_fit_beats_a_better_forbidden_one(roles: Config) -> None:
