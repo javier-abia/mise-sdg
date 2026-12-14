@@ -11,8 +11,8 @@
     sources, [not_found], done            (error on timeout or failure)
 
 Follow-ups (SPEC §9): the client sends back the `context` from the last `done`. A known
-product in it becomes a note after a question that says "it" or "that" and names no product
-itself, and `done` returns the product of this turn's tool calls, else the one the
+product in it becomes a note after a question that says "it", "this", "the recipe"… and names
+no product itself, and `done` returns the product of this turn's tool calls, else the one the
 question names, else the old one.
 Only names from the known list ever get in, so tool results (the secret) never do.
 
@@ -69,10 +69,14 @@ RECIPE_LOOKUPS = {"get_recipe", "scale_recipe"}
 # The retrieval prompt's reply to a question that names no product ("how long does it
 # take?") when there is no carried product either: nothing to search for yet.
 ASK_PRODUCT = "Which product do you mean?"
-# A question that may point at an earlier one ("how long does it take?"). Only these get the
-# carried product as a hint: a 4B model handed it with "what is the fire procedure?" too
-# often filters by it or skips the search.
-REFERS_BACK = re.compile(r"\b(it|its|that|them|they|those)\b", re.IGNORECASE)
+# A question that may point at an earlier one ("how long does it take?", "scale the recipe").
+# Only these get the carried product as a hint: a 4B model handed it with "what is the fire
+# procedure?" too often filters by it or skips the search. No bare "that" or "they": they
+# are mostly relative pronouns and people ("the procedure that we follow").
+REFERS_BACK = re.compile(
+    r"\b(it|its|this|these|those|them)\b|\b(that|the) (recipe|one|dish|product)s?\b",
+    re.IGNORECASE,
+)
 
 
 class Context(BaseModel):

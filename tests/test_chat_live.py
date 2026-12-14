@@ -158,8 +158,12 @@ def test_a_named_product_switches_the_topic(deps: Deps, chat: tuple[Chat, Path])
 def test_an_unrelated_question_ignores_the_carried_product(
     deps: Deps, chat: tuple[Chat, Path]
 ) -> None:
+    """ "that" here is no back-reference, so the question gets no note and still searches."""
     _, events, line = two_turns(
-        chat, deps, "Tell me the lemon pie recipe.", "What is the fire evacuation procedure?"
+        chat,
+        deps,
+        "Tell me the lemon pie recipe.",
+        "What is the procedure that we follow in case of fire?",
     )
     assert searched(line), line
     sources = next(d for n, d in events if n == "sources")

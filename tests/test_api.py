@@ -24,7 +24,7 @@ from test_mcp import JWT, MARKER, deps  # noqa: F401 (fixture)
 
 from bakers.agents.router import Route, Router
 from bakers.api.app import Probe, build_app
-from bakers.api.chat import ASK_PRODUCT, Chat, JsonLines
+from bakers.api.chat import ASK_PRODUCT, Chat, Context, JsonLines
 from bakers.core.auth import Identity, issue_token, verify_token
 from bakers.core.config import Config, Role
 from bakers.mcp import server
@@ -499,6 +499,34 @@ def test_carried_product_is_a_hint_line_before_the_question(
     events = sse(client, login(client, "ana"), "how long does it take?", {"product": "Lemon Pie"})
     assert script.seen[0][-1] == 'how long does it take?\n("it" = Lemon Pie)'
     assert dict(events)["done"]["context"] == {"product": "Lemon Pie"}  # unset: kept
+
+
+@pytest.mark.parametrize(
+    ("question", "hinted"),
+    [
+        ("how long does it take?", True),
+        ("how long does this take to bake?", True),
+        ("scale the recipe for 20 people", True),
+        ("what allergens does that one have?", True),
+        ("what is the procedure that we follow in case of fire?", False),
+        ("what if a customer says they are allergic to nuts?", False),
+        ("what is the fire procedure?", False),
+        ("is it in the lemon pie?", False),  # names a product: it wins
+    ],
+)
+def test_only_a_question_that_refers_back_gets_the_hint(
+    repo_cfg: Config, mcp_url: str, tmp_path: Path, question: str, hinted: bool
+) -> None:
+    c = Chat(
+        repo_cfg,
+        FunctionModel(stream_function=Script()),
+        FixedRouter,
+        JsonLines(tmp_path / "l"),
+        mcp_url,
+        PRODUCTS,
+    )
+    out = c.prompt(question, Context(product="Brownie"))
+    assert out == (f'{question}\n("it" = Brownie)' if hinted else question)
 
 
 def test_a_question_that_doesnt_refer_back_gets_no_hint(
