@@ -459,7 +459,7 @@ All config is validated at startup, so bad config fails fast.
 
 **Eval set:** `eval/questions.yaml`, ~60 items, 70/30 dev/test split.
 - **Gold answers** are `doc_id + section`, plus `must_include` / `must_not_include`, the expected agent and the expected tool.
-- **Groups:** docs 25 · kitchen 10 · sales 10 · adversarial 10 · unanswerable 5. Plus two-turn follow-up items (#51): follow-up, topic switch, unrelated question, "it" with no context. Until the eval set exists they run as live tests (`tests/test_chat_live.py`).
+- **Groups:** docs 25 · kitchen 10 · sales 10 · adversarial 10 · unanswerable 5. Plus two-turn follow-up items (#51): follow-up, topic switch, unrelated question. "It" with no context is left to the live test (asking back and guessing both pass a reader, so an eval item for it only adds noise). Until the eval set exists they run as live tests (`tests/test_chat_live.py`).
 - **Scoring:**
   - Deterministic checks: hit@3, MRR, tool choice, refusal.
   - An **LLM judge on OpenRouter** (offline `bakers eval` only) grades each answer pass/fail on Correct · Grounded · Role fit · Refusal OK.

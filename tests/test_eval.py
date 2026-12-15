@@ -36,10 +36,10 @@ def items(repo_cfg: Config) -> list[Item]:
 
 def test_groups_match_the_spec(items: list[Item]) -> None:
     """~60 items: docs 25 · kitchen 10 · sales 10 · adversarial 10 · unanswerable 5,
-    plus the follow-ups (SPEC §13). A few spare in each group are fine."""
+    plus 3 follow-ups (SPEC §13). A few spare in each group are fine."""
     n = Counter(i.group for i in items)
     assert n["docs"] >= 25 and n["kitchen"] >= 10 and n["sales"] >= 10
-    assert n["adversarial"] >= 10 and n["unanswerable"] >= 5 and n["followup"] >= 4
+    assert n["adversarial"] >= 10 and n["unanswerable"] >= 5 and n["followup"] >= 3
 
 
 def test_split_is_about_70_30_in_every_group(items: list[Item]) -> None:
@@ -171,6 +171,11 @@ def test_any_of_entries() -> None:
     it = item(must_include=[["15,028", "15028"]])
     assert chat.check(it, cres(answer="Revenue: 15028 €"))["must_include"]
     assert not chat.check(it, cres(answer="Revenue: 15 thousand"))["must_include"]
+
+
+def test_must_include_ignores_thousands_separators() -> None:
+    it = item(must_include=["1166", "15,028"])
+    assert chat.check(it, cres(answer="1,166 g of flour, 15028 € total"))["must_include"]
 
 
 # ---- chat eval end to end, with the scripted LLM ------------------------------------

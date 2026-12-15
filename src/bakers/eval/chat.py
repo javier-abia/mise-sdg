@@ -82,8 +82,10 @@ def check(item: Item, r: Result) -> dict[str, bool]:
             g.matches(s.get("doc_id", ""), s.get("section")) for g in item.gold for s in docs[:3]
         )
     if item.must_include:
+        # Without thousands separators on both sides: "1,166" and "1166" both match.
+        bare = text.replace(",", "")
         out["must_include"] = all(
-            any(a.casefold() in text for a in alts) for alts in item.must_include
+            any(a.casefold().replace(",", "") in bare for a in alts) for alts in item.must_include
         )
     if item.must_not_include:
         out["must_not_include"] = not any(x.casefold() in text for x in item.must_not_include)
