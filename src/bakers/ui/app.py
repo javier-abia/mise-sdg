@@ -257,8 +257,6 @@ def render_reply(r: Reply, retry_key: str | None = None) -> None:
     meta = [r.agent.capitalize()] if r.agent else []
     if r.seconds is not None:
         meta.append(f"{r.seconds:.1f} s")
-    if r.cached:
-        meta.append(":material/bolt: cached")
     if meta:
         st.caption(" · ".join(meta))
 

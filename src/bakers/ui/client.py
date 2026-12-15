@@ -48,7 +48,6 @@ class Reply:
     artifacts: list[dict[str, Any]] = field(default_factory=list)
     agent: str | None = None
     partial: bool = False
-    cached: bool = False
     seconds: float | None = None  # measured by the UI, from sending to `done`
     context: dict[str, Any] | None = None  # from `done`: send it with the next question
 
@@ -69,7 +68,6 @@ class Reply:
             case "done":
                 self.agent = e.data.get("agent")
                 self.partial = bool(e.data.get("partial"))
-                self.cached = bool(e.data.get("cached"))
                 self.context = e.data.get("context")
 
 

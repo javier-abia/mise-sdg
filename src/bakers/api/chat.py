@@ -226,12 +226,12 @@ class Chat:
         if route.reason == "smalltalk":
             record |= {"outcome": "smalltalk", "requests": 0}
             yield Event("token", role.greeting)
-            yield Event("done", {"agent": None, "partial": False, "cached": False, "context": kept})
+            yield Event("done", {"agent": None, "partial": False, "context": kept})
             return
         if route.agent is None:
             record["outcome"] = "refusal"
             yield Event("refusal", {"message": self.cfg.router.refusal})
-            yield Event("done", {"agent": None, "partial": False, "cached": False, "context": kept})
+            yield Event("done", {"agent": None, "partial": False, "context": kept})
             return
 
         # The run feeds a queue, so tokens leave as they are generated. It ends with its
@@ -300,7 +300,6 @@ class Chat:
             {
                 "agent": answer.agent,
                 "partial": answer.partial,
-                "cached": False,
                 "context": out.model_dump(exclude_none=True),
             },
         )

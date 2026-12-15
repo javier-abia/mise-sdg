@@ -90,7 +90,7 @@ roles:
 - **Secret recipe (ROL-04/07):**
   - Never in Qdrant. The text and the recipe JSON are Fernet-encrypted at rest.
   - Readable only through `/secret/get_secret_recipe`. That path is attached only when `secret_access: true`, and the MCP server checks the role again.
-  - Kept out of the answer cache, the logs and the memory. The only log entry is an audit line (`secret accessed by <user> at <ts>`).
+  - Kept out of the logs and the memory. The only log entry is an audit line (`secret accessed by <user> at <ts>`).
 - The kitchen tools can't read the secret recipe (no scaling), so there is only one way to read it.
 - **Refusals** never mention what other roles can see.
 
@@ -304,7 +304,7 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 | `sources` | `[{doc_id, title, section, collection, score, text}]`, or a source line for kitchen/sales/secret answers |
 | `artifact` | table or chart JSON |
 | `not_found` / `refusal` | — |
-| `done` | `{agent, partial, cached, context}` |
+| `done` | `{agent, partial, context}` |
 | `error` | message |
 
 - Request timeout: ~60 s.
@@ -371,7 +371,7 @@ Left for later (next steps): showing the rewritten question in the UI ("answerin
   - The inline `[doc_id §section]` markers stay in the text.
   - A collapsed **Sources (n)** expander holds one card per source: title, section, collection badge, score, chunk text.
   - The secret recipe gets a red **Restricted** badge.
-  - A small caption under each answer: the agent that answered and the time from sending to `done`, measured in the UI (`Sales · 4.2 s`), plus "⚡ cached" on cached answers.
+  - A small caption under each answer: the agent that answered and the time from sending to `done`, measured in the UI (`Sales · 4.2 s`).
 - **States:**
   - not_found: neutral box
   - refusal: amber box
@@ -395,11 +395,7 @@ llama-server -m bge-reranker-v2-m3-q8_0.gguf --reranking -ngl 0 -t 2            
 - **Token budget:** ~300 system + ~750 chunks (3 × ~250) + question (rewritten to stand alone on a follow-up, §9), `max_tokens: 300` (`config/app.yaml`). No chat history goes into the prompt. A docs answer fits in 2048, but agent runs don't: a recipe from `get_recipe` is up to ~1.3k tokens, and the secret recipe tool returns JSON plus the full text. So the context is `-c 4096`, which costs ~140 MiB of VRAM (3.37 of 4 GiB used).
 - **KV cache q8_0:** needed to fit next to the desktop's VRAM use.
 - **Prefix caching** (`cache_prompt`, on by default). Prompt order: stable system prompt → chunks sorted by `doc_id` → question.
-- **Answer cache** (behind a flag):
-  - Key: `(role_scope, normalized_question)`, where `role_scope` is a hash of the role's collections.
-  - A hit on a similar (not identical) question counts only if retrieval returns the same top chunks.
-  - Entries are invalidated when any of their chunks' `content_hash` changes.
-  - Answers that used the secret recipe are never cached.
+- **No answer cache in v1** (#21). Invalidating it and keeping the secret out of it add risk and things to defend, for a speedup the demo doesn't need. llama.cpp's prefix cache already covers the repeated system prompt. It goes on the "next steps" slide.
 - Every optimisation has a **config flag** (`config/app.yaml`). The baseline is the same pipeline with every flag off.
 - `--cache-reuse` and flash attention on Pascal stay only if the benchmark shows they help.
 
@@ -489,7 +485,7 @@ All config is validated at startup, so bad config fails fast.
    - BM25 doesn't help here, and it costs the one multi-collection miss (docs-24, co-founder). RRF scores are ranks *within* a collection, so each collection's #1 ties at 0.83, and rank-1 chunks from the wrong collections take rerank pool slots. `flags.hybrid` stays off. Fusing across collections in one query (or merging on rerank scores before the pool cut) would fix it if BM25 is needed later.
    - Soft filters change nothing on this set (no question both names a product and lacks enough hits).
    - With 26 questions, one item is ~4 points: read these as directions, not decimals.
-2. **Efficiency ladder:** baseline (top-10, all flags off) → rerank/top-3/`max_tokens` → prefix cache → KV q8_0 + FA → cache-reuse. The answer cache is measured as a separate scenario with ~30% repeated questions. Columns: prompt tokens, TTFT, total time, VRAM, hit@3.
+2. **Efficiency ladder:** baseline (top-10, all flags off) → rerank/top-3/`max_tokens` → prefix cache → KV q8_0 + FA → cache-reuse. Columns: prompt tokens, TTFT, total time, VRAM, hit@3.
 3. **LLM candidates:** Qwen3-4B, Llama 3.2 3B, Gemma ~4B, Phi-mini (a `models.yaml` swap). Measure quality, TTFT and VRAM.
 4. **Ingestion:** rules vs agent vs combined, against the gold manifest. Metrics: label accuracy, trap recall, flags found.
 5. **Agents vs single agent:** prompt tokens via `/tokenize`; tool-choice accuracy if time allows.
@@ -502,7 +498,7 @@ All config is validated at startup, so bad config fails fast.
 
 - **No separate composer LLM call.** The role persona goes into the entry agent's system prompt instead. This saves one generation per question on the 1050 Ti.
 - **The manifest lives at `config/manifest.yaml`.** It was `data/manifest.yaml`, but `data/` is git-ignored and the manifest must be committed.
-- **Answer cache and `--cache-reuse` are behind flags, off until measured.** Nothing in the core depends on them.
+- **`--cache-reuse` is behind a flag, off until measured.** The answer cache is dropped from v1 (§11).
 - **Fixed stale names and examples:**
   - The sales tool names are `get_sales` / `get_ratings` / `sales_report`.
   - The croissant recipe is `file_008`, not `file_007`.
