@@ -9,8 +9,10 @@ from bakers.ingest.recipe import (
     Allergens,
     Conditional,
     Ingredient,
+    Range,
     Recipe,
     Servings,
+    Time,
     parse_allergens,
 )
 from bakers.kitchen.recipes import Kitchen
@@ -74,6 +76,7 @@ def kitchen() -> Kitchen:
             Ingredient(name="icing sugar", note="to dust"),
         ],
         allergens=Allergens(contains=["gluten", "eggs", "milk"]),
+        time=Time(active_min=Range(min=35, max=35), inactive_min=Range(min=90, max=90)),
         review=["time: something"],
     )
     tatin = recipe(
@@ -115,6 +118,29 @@ def test_get_recipe_by_sold_product(kitchen: Kitchen) -> None:
 
 def test_get_recipe_drops_the_ingest_review_notes(kitchen: Kitchen) -> None:
     assert kitchen.get_recipe("Lemon Pie").review == []
+
+
+def test_recipe_json_adds_the_total_time(kitchen: Kitchen) -> None:
+    time = kitchen.recipe_json("Lemon Pie")["time"]
+    assert time["total_min"] == {"min": 125, "max": 125}
+    assert time["inactive_min"] == {"min": 90, "max": 90}
+
+
+def test_recipe_json_total_time_keeps_a_range_and_skips_missing_parts() -> None:
+    k = Kitchen(
+        {
+            "a": recipe(
+                "a",
+                "A",
+                time=Time(active_min=Range(min=15, max=15), inactive_min=Range(min=240, max=360)),
+            ),
+            "b": recipe("b", "B", time=Time(active_min=Range(min=10, max=10))),
+            "c": recipe("c", "C"),
+        }
+    )
+    assert k.recipe_json("a")["time"]["total_min"] == {"min": 255, "max": 375}
+    assert k.recipe_json("b")["time"]["total_min"] == {"min": 10, "max": 10}
+    assert "total_min" not in k.recipe_json("c")["time"]
 
 
 def test_unknown_or_secret_recipe_lists_the_public_ones(kitchen: Kitchen) -> None:

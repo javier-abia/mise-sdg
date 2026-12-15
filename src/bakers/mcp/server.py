@@ -157,8 +157,9 @@ def kitchen_server(kitchen: Kitchen, units: UnitTables) -> FastMCP:
     @mcp.tool
     def get_recipe(product: str) -> dict[str, Any]:
         """A recipe as JSON: ingredients, servings, times, utensils, steps, nutrition,
-        allergens. `product` is a recipe title, a product the shop sells, or a doc_id."""
-        return json.loads(kitchen.get_recipe(product).dump())
+        allergens. `product` is a recipe title, a product the shop sells, or a doc_id.
+        `time.total_min` is the whole time (active + inactive)."""
+        return kitchen.recipe_json(product)
 
     @mcp.tool
     def scale_recipe(doc_id: str, servings: float) -> Scaled:

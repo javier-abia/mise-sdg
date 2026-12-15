@@ -274,7 +274,7 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 
 | Tool | Behaviour |
 | --- | --- |
-| `get_recipe(product)` | Recipe JSON (public recipes only) |
+| `get_recipe(product)` | Recipe JSON (public recipes only), plus `time.total_min` = active + inactive, so the model reads the total instead of adding it (#64) |
 | `scale_recipe(doc_id, servings)` | When the recipe gives a serving range, it scales from the **lower** end and says so |
 | `convert_units(qty, from_unit, to_unit, ingredient?)` | Uses all 3 sheets of 028 (US volume → mL, cup → g for 17 ingredients, oz → g). A cups → grams request for an ingredient outside the table is **refused** |
 | `find_by_allergen(allergen, exclude=True)` | Excluding an allergen drops every recipe that lists it under contains, may contain **or** conditional. The answer names what was dropped and why |

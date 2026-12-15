@@ -4,9 +4,10 @@ Only `data/recipes/` is read, and ingest never writes the secret recipe there, s
 tools can't reach it: `/secret` stays the one way to read it. Code does all the maths.
 """
 
+import json
 import math
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel
@@ -70,6 +71,15 @@ class Kitchen:
 
     def get_recipe(self, product: str) -> Recipe:
         return self.find(product).model_copy(update={"review": []})
+
+    def recipe_json(self, product: str) -> dict[str, Any]:
+        """`get_recipe` as the tool returns it, with `time.total_min` = active + inactive,
+        so the model reads the total instead of adding (it reported inactive alone, #64)."""
+        data = json.loads(self.get_recipe(product).dump())
+        parts = [p for p in data["time"].values() if p]
+        if parts:
+            data["time"]["total_min"] = {k: tidy(sum(p[k] for p in parts)) for k in ("min", "max")}
+        return data
 
     def scale_recipe(self, doc_id: str, servings: float) -> Scaled:
         if not math.isfinite(servings) or servings <= 0:
