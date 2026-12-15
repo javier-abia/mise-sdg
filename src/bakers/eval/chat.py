@@ -3,6 +3,9 @@ MCP, LLM), as its role, with deterministic checks on what the user would see.
 
 Runs in-process on `Chat.stream`, the code behind `/chat`, so it reads the tools each run
 called from the same log line the API writes. Needs the llm, embed, rerank, Qdrant and MCP.
+
+An answer that used the secret recipe is checked, then stored redacted: results go to
+`logs/eval/` and to the judge, and the secret goes to neither (SPEC §3).
 """
 
 import asyncio
@@ -16,6 +19,9 @@ from pydantic import BaseModel
 from bakers.api.chat import ASK_PRODUCT, Chat, Context
 from bakers.core.auth import Identity, issue_token
 from bakers.eval.questions import Item, Outcome
+
+SECRET_TOOL = "get_secret_recipe"
+REDACTED = "[redacted: the answer used the restricted recipe]"
 
 
 class Result(BaseModel):
@@ -107,7 +113,10 @@ async def ask(chat: Chat, item: Item, jwt_secret: bytes, log: Path) -> Result:
         rewrite=(record.get("rewrite") or {}).get("question"),
         checks={},
     )
-    return r.model_copy(update={"checks": check(item, r)})
+    checks = check(item, r)
+    if SECRET_TOOL in r.tools:  # never into logs/eval or the judge (SPEC §3)
+        r = r.model_copy(update={"answer": REDACTED})
+    return r.model_copy(update={"checks": checks})
 
 
 def run(

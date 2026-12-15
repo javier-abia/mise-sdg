@@ -466,7 +466,9 @@ All config is validated at startup, so bad config fails fast.
 - **Commands:**
   - `bakers eval retrieval [--split dev|test|all] [--hybrid/--no-hybrid]`: routing plus `search()` on each question as written, no LLM. Prints hit@3, MRR, routing accuracy and search p50, and sweeps τ over the best rerank scores it saw (one search per item, τ applied afterwards). Follow-ups are skipped (they need the rewrite).
   - `bakers eval chat [--split] [--group]`: each item through `Chat.stream` (the code behind `/chat`) with the live LLM, then the checks: outcome, agent, tool, hit@3 on the `sources` event, must_include / must_not_include, forbidden tools and sources. Also `docker compose --profile eval run --rm eval`.
-  - Results go to `logs/eval/*.jsonl`, one line per item.
+  - `bakers eval judge logs/eval/chat-….jsonl [--model] [--sheet 20]`: the LLM judge on OpenRouter (`prompts/judge.v1.md`, structured output `{correct, grounded, role_fit, refusal_ok, reason}`, temperature 0), default model `openai/gpt-4.1-mini`. Key: `secrets/openrouter_key`, read by this command only. `--sheet N` writes a blind YAML of N answers spread over groups to grade by hand; `bakers eval agreement <sheet> <judge run>` gives the % agreement.
+  - Prompt versions: `bakers eval chat --prompt retrieval=prompts/retrieval.v3.md` swaps one agent's prompt for a run (tagged in the file name), then judge each run.
+  - Results go to `logs/eval/*.jsonl`, one line per item. An answer that used the secret recipe is checked, then stored redacted, and the judge skips it.
 - **τ = -3.5** (dev, dense): answerable questions scored ≥ -0.69 and unanswerable or out-of-role ones ≤ -6.34, so τ sits in the middle of the gap. Re-check it when the ablation changes the pipeline.
 
 **Experiments and benchmark** (median and p90 over ≥5 runs after a warm-up)
@@ -490,6 +492,15 @@ All config is validated at startup, so bad config fails fast.
 4. **Ingestion:** rules vs agent vs combined, against the gold manifest. Metrics: label accuracy, trap recall, flags found.
 5. **Agents vs single agent:** prompt tokens via `/tokenize`; tool-choice accuracy if time allows.
 6. **Prompt versions** on dev: judge pass rates for each version.
+   Deterministic checks on dev (48 items, `bakers eval chat --split dev --prompt …`), 2026-12-15, Qwen3-4B; judge pass rates to follow:
+
+   | Prompts | All checks | outcome | tool | must_include | agent |
+   | --- | --- | --- | --- | --- | --- |
+   | retrieval v3 + kitchen v1 | 22/48 (46%) | 56% | 47% | 41% | 78% |
+   | retrieval v4 + kitchen v2 (#58) | **38/48 (79%)** | 94% | 91% | 85% | 97% |
+
+   - v3 often answered "Not found in the documents." without searching (7 output tokens, no `search_docs`); v4 searches first.
+   - Test, v4 + v2 (20 items): 15/20 (75%). Left after v4: the sales agent answering without a tool (sales-02/03/07, adv-07), unanswerable items recorded as `answer` though the text is "Not found in the documents." (none-03/05), one router refusal (docs-10).
 7. *Low priority:* embedder comparison (bge-m3 vs Qwen3-Embedding-0.6B vs embeddinggemma-300m).
 
 ---
@@ -519,7 +530,7 @@ All config is validated at startup, so bad config fails fast.
 ## 16. Open
 
 - τ, the soft-filter minimum, `mem_limit` and thread counts: settled by dev data or the benchmark.
-- The OpenRouter judge model.
+- The OpenRouter judge model: `openai/gpt-4.1-mini` by default, until hand agreement says otherwise.
 - The generator model: the benchmark decides.
 - The HR proposal (ROL-03) and which extensions to build (design session 8).
 - Slides, demo script and backup video (session 9).

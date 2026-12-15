@@ -175,7 +175,7 @@ services:
     volumes:
       - ./eval:/app/eval:ro
       - ./logs:/app/logs
-    secrets: [jwt_secret]
+    secrets: [jwt_secret]   # `eval judge` also needs openrouter_key: run it on the host
     depends_on:
       mcp: { condition: service_healthy }
       llm: { condition: service_healthy }

@@ -196,3 +196,69 @@ def test_ladder_adds_one_stage_per_step() -> None:
     ]
     assert changed == [1, 1, 1]
     assert steps[-1].hybrid and steps[-1].rerank and steps[-1].soft_filters
+
+
+# ---- judge ---------------------------------------------------------------------------
+
+
+def test_judge_grades_with_a_structured_verdict(tmp_path: Path) -> None:
+    from pydantic_ai.models.test import TestModel
+
+    from bakers.eval import judge
+
+    model = TestModel(
+        custom_output_args={
+            "correct": True, "grounded": True, "role_fit": True, "refusal_ok": False,
+            "reason": "refused an answerable question",
+        }
+    )  # fmt: skip
+    j = judge.Judge(model, REPO / "prompts/judge.v1.md")
+    it = item(must_include=["gluten"])
+    [g] = judge.grade(j, {"x": it}, [cres(answer="Sorry, I can't help.", outcome="refusal")])
+    assert g.verdict is not None and not g.verdict.passed
+    assert judge.pass_rates([g])["pass"] == (0, 1)
+
+
+def test_judge_prompt_carries_the_reference_not_the_checks() -> None:
+    from bakers.eval import judge
+
+    it = item(must_include=[["15,028", "15028"]], must_not_include=["Gamonéu"])
+    p = judge.prompt(it, cres(answer="15,028 €", sources=[{"kind": "sales", "title": "Sales"}]))
+    assert "one of: 15,028 / 15028" in p
+    assert "Must not contain: Gamonéu" in p
+    assert "Answer:\n15,028 €" in p
+
+
+def test_hand_sheet_is_blind_and_agreement_counts(tmp_path: Path) -> None:
+    import yaml
+
+    from bakers.eval import judge
+
+    items = {i: item(id=i, group=g) for i, g in [("a", "docs"), ("b", "sales"), ("c", "docs")]}
+    results = [cres(id=i, group=items[i].group) for i in items]
+    path = tmp_path / "hand.yaml"
+    judge.sheet(results, items, 2, path)
+    rows = yaml.safe_load(path.read_text())
+    assert [r["id"] for r in rows] == ["a", "b"]  # one per group first
+    assert all(r["pass"] is None for r in rows)
+
+    rows[0]["pass"], rows[1]["pass"] = True, True
+    path.write_text(yaml.safe_dump(rows))
+    ok = judge.Verdict(correct=True, grounded=True, role_fit=True, refusal_ok=True, reason="")
+    graded = [
+        judge.Graded(id="a", split="dev", group="docs", verdict=ok),
+        judge.Graded(
+            id="b", split="dev", group="sales", verdict=ok.model_copy(update={"correct": False})
+        ),
+    ]
+    assert judge.agreement(path, graded) == (1, 2, ["b"])
+
+
+def test_secret_answers_are_stored_redacted(repo_cfg: Config, mcp_url: str, tmp_path: Path) -> None:  # noqa: F811
+    script = Script([("get_secret_recipe", {})], "It needs zz-secret-marker cheese.")
+    log = tmp_path / "api.jsonl"
+    c = Chat(repo_cfg, script.model(), FixedRouter, JsonLines(log), mcp_url)
+    it = item(role="cofounder", agent="assistant", must_include=["zz-secret-marker"])
+    [r] = chat.run(c, [it], JWT, log)
+    assert r.checks["must_include"]  # checked on the real answer
+    assert "zz-secret-marker" not in r.model_dump_json()

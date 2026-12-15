@@ -21,6 +21,7 @@ from bakers.kitchen.units import UNITS_FILE, read_units
 from bakers.mcp.docs import TAU
 
 if TYPE_CHECKING:
+    from bakers.eval.chat import Result as ChatResult
     from bakers.eval.questions import Item
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
@@ -350,6 +351,10 @@ def eval_chat(
     ctx: typer.Context,
     split: Split = "dev",
     group: Annotated[str | None, typer.Option(help="Only this group.")] = None,
+    prompt: Annotated[
+        list[str] | None,
+        typer.Option(help="Swap an agent's prompt for this run: agent=path (repeatable)."),
+    ] = None,
 ) -> None:
     """Each item through /chat's whole path with the live LLM, then the deterministic checks.
     Needs the full stack (llm, embed, rerank, Qdrant, mcp)."""
@@ -358,10 +363,11 @@ def eval_chat(
     from bakers.api.chat import Chat, JsonLines
     from bakers.eval import chat as ev
 
-    cfg: Config = ctx.obj
+    cfg: Config = _with_prompts(ctx.obj, prompt or [])
     s = cfg.settings
     items = _items(cfg, split, group)
-    out = _out(cfg, f"chat-{split}")
+    tag = "".join(f"-{Path(p.split('=', 1)[1]).stem}" for p in prompt or [])
+    out = _out(cfg, f"chat-{split}{tag}")
     log = out.with_suffix(".api.jsonl")
     router = Router(cfg.agents, cfg.router, Embedder(s.embed_url))
     chat = Chat(cfg, llm(s.llm_url, cfg.app.max_tokens), lambda: router, JsonLines(log))
@@ -385,6 +391,85 @@ def eval_chat(
 def doctor() -> None:
     """Preflight checks before the demo."""
     _todo(25)
+
+
+def _with_prompts(cfg: Config, swaps: list[str]) -> Config:
+    """`cfg` with some agents' prompts swapped (prompt versions on dev, SPEC §13)."""
+    agents = dict(cfg.agents)
+    for swap in swaps:
+        name, _, path = swap.partition("=")
+        if name not in agents or not Path(path).is_file():
+            typer.secho(f"--prompt {swap!r}: unknown agent or missing file", fg="red", err=True)
+            raise typer.Exit(2)
+        agents[name] = agents[name].model_copy(update={"prompt": Path(path)})
+    return cfg.model_copy(update={"agents": agents})
+
+
+JUDGE_MODEL = "openai/gpt-4.1-mini"
+
+
+def _chat_results(path: Path) -> list["ChatResult"]:
+    from bakers.eval.chat import Result
+
+    return [Result.model_validate_json(line) for line in path.read_text().splitlines() if line]
+
+
+@eval_app.command("judge")
+def eval_judge(
+    ctx: typer.Context,
+    results: Annotated[Path, typer.Argument(help="A chat run: logs/eval/chat-*.jsonl.")],
+    model: Annotated[str, typer.Option(help="OpenRouter model id.")] = JUDGE_MODEL,
+    sheet: Annotated[
+        int, typer.Option(help="Also write a blind hand-grading sheet of N answers.")
+    ] = 0,
+) -> None:
+    """Grade a chat run with the LLM judge on OpenRouter (key: secrets/openrouter_key)."""
+    from bakers.eval import judge as ev
+
+    cfg: Config = ctx.obj
+    key_file = cfg.settings.secrets_dir / "openrouter_key"
+    if not key_file.is_file():
+        typer.secho(f"{key_file} missing: the judge runs on OpenRouter", fg="red", err=True)
+        raise typer.Exit(1)
+    items = {i.id: i for i in _items(cfg, "all")}
+    runs = _chat_results(results)
+    out = results.with_name(results.name.replace("chat-", "judge-", 1))
+    out.unlink(missing_ok=True)
+    judge = ev.Judge(
+        ev.openrouter(model, key_file.read_text().strip()), Path("prompts/judge.v1.md")
+    )
+    typer.echo(f"{len(runs)} answers, judge {model} → {out}")
+
+    def show(g: ev.Graded) -> None:
+        with out.open("a") as f:
+            f.write(g.model_dump_json() + "\n")
+        v = g.verdict
+        status = "ERROR " + (g.error or "") if v is None else ("pass" if v.passed else "FAIL")
+        typer.echo(f"  {g.id:12} {status}  {v.reason if v else ''}")
+
+    graded = ev.grade(judge, items, runs, show)
+    typer.echo("")
+    for name, (p, n) in ev.pass_rates(graded).items():
+        typer.echo(f"  {name:12} {p}/{n}  {_pct(p / n if n else None)}")
+    if sheet:
+        path = results.with_name(results.stem.replace("chat-", "hand-", 1) + ".yaml")
+        ev.sheet(runs, items, sheet, path)
+        typer.echo(f"\nblind sheet: {path} (fill pass: true/false, then `bakers eval agreement`)")
+
+
+@eval_app.command("agreement")
+def eval_agreement(
+    hand: Annotated[Path, typer.Argument(help="The filled hand-grading sheet.")],
+    judged: Annotated[Path, typer.Argument(help="The judge run: logs/eval/judge-*.jsonl.")],
+) -> None:
+    """How often the judge agrees with the hand grades (pass/fail)."""
+    from bakers.eval.judge import Graded, agreement
+
+    graded = [Graded.model_validate_json(x) for x in judged.read_text().splitlines() if x]
+    agree, n, differ = agreement(hand, graded)
+    typer.echo(f"agreement {agree}/{n}  {_pct(agree / n if n else None)}")
+    if differ:
+        typer.echo(f"differ: {', '.join(differ)}")
 
 
 @models_app.command("pull")
