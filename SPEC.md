@@ -14,7 +14,7 @@ This file says **what to build**. The full reasoning, the discarded options and 
 - At least 3 agents with their own tools, reached over MCP: **retrieval**, **sales**, **kitchen**. The co-founder also gets an **assistant** agent, and ingestion uses an offline agent.
 - Everything runs locally with open models. Answers stream, cite their sources, and are near-real-time on the target hardware.
 - Behaviour lives in config files (YAML and prompts), not in code.
-- Quality and speed are measured, not just claimed: an eval set, ablations and a benchmark table.
+- Quality and speed are measured, not just claimed: an eval set, ablations, an LLM comparison and latency from the eval runs.
 
 **Non-goals**
 - Full multi-turn memory (EXT-01), scheduled ingestion (EXT-02), monitoring (EXT-06) and voice. These are extensions, added only after the core works. Follow-ups are rewritten to stand alone from the last question instead of replaying the chat history (§9).
@@ -398,8 +398,8 @@ llama-server -m bge-reranker-v2-m3-q8_0.gguf --reranking -ngl 0 -t 2            
 - **KV cache q8_0:** needed to fit next to the desktop's VRAM use.
 - **Prefix caching** (`cache_prompt`, on by default). Prompt order: stable system prompt → chunks sorted by `doc_id` → question.
 - **No answer cache in v1** (#21). Invalidating it and keeping the secret out of it add risk and things to defend, for a speedup the demo doesn't need. llama.cpp's prefix cache already covers the repeated system prompt. It goes on the "next steps" slide.
-- Every optimisation has a **config flag** (`config/app.yaml`). The baseline is the same pipeline with every flag off.
-- `--cache-reuse` and flash attention on Pascal stay only if the benchmark shows they help.
+- Speed is reported from the eval runs (TTFT and total time per item, p50/p90) plus the VRAM and tokens/s measured on the target box (README). There is no per-flag benchmark ladder: next steps.
+- `--cache-reuse` stays off: not measured.
 
 ---
 
@@ -415,9 +415,9 @@ llama-server -m bge-reranker-v2-m3-q8_0.gguf --reranking -ngl 0 -t 2            
 All config is validated at startup, so bad config fails fast.
 
 **Package:** `src/bakers/{core,api,agents,mcp,ingest,sales,kitchen,eval,ui}`, Python 3.12, managed with uv.
-**CLI:** `bakers ingest | eval | models pull | secrets init | doctor`.
+**CLI:** `bakers ingest | eval | models pull | secrets init`.
 - `models pull` reads `config/models.yaml` (HF repo, file, revision, sha256) and downloads into `models/` (git-ignored).
-- `doctor` is the preflight check before the demo: GPU visible, model hashes, secrets, `/ready`, one canned question per role.
+- Before the demo: `docker compose ps` all healthy, `/ready`, then one question per role by hand (it also warms the router and llama-server's prompt cache). A `bakers doctor` command is a next step.
 
 **Compose:** one `bakers` image (a different `command` per service) plus the llama.cpp `server-cuda` image (CUDA 12, pinned; **never** `cuda13`).
 | Service | Notes |
@@ -436,8 +436,7 @@ All config is validated at startup, so bad config fails fast.
 **Quality (QUA-01):**
 - ruff (lint + format), ty, pre-commit.
 - **GitHub Actions CI:** ruff, ty, `pytest -m unit`, image build. There is no CD: `docker compose up` on the one GPU box is the deployment.
-- `justfile` for local tasks.
-- `notebooks/eda.ipynb` imports `bakers` and is stripped with nbstripout.
+- The data analysis (inventory, the Lemonade/Cheesecake story, the document traps) is presented on the slides, not in a notebook.
 
 ---
 
@@ -463,7 +462,7 @@ All config is validated at startup, so bad config fails fast.
 - **Scoring:**
   - Deterministic checks: hit@3, MRR, tool choice, refusal.
   - An **LLM judge on OpenRouter** (offline `bakers eval` only) grades each answer pass/fail on Correct · Grounded · Role fit · Refusal OK.
-  - About 20 answers are graded by hand to measure how often the judge agrees.
+  - Optional, if time allows: about 20 answers graded by hand to measure how often the judge agrees (`--queue`, `bakers eval agreement`).
 - Tune on dev; report numbers from test only.
 - **Commands:**
   - `bakers eval retrieval [--split dev|test|all] [--hybrid/--no-hybrid]`: routing plus `search()` on each question as written, no LLM. Prints hit@3, MRR, routing accuracy and search p50, and sweeps τ over the best rerank scores it saw (one search per item, τ applied afterwards). Follow-ups are skipped (they need the rewrite).
@@ -477,7 +476,7 @@ All config is validated at startup, so bad config fails fast.
   - **The secret recipe never leaves the process.** At export, every span holding a `get_secret_recipe` result (the tool span, later LLM inputs, the agent's messages and answer) has its content attributes removed and is marked `bakers.redacted`; names, timings and token counts stay. If the mask fails, Langfuse drops the batch. `tests/test_tracing.py` runs the co-founder's secret path and checks the marker never reaches the exporter.
 - **τ = -3.5** (dev, dense): answerable questions scored ≥ -0.69 and unanswerable or out-of-role ones ≤ -6.34, so τ sits in the middle of the gap. Re-check it when the ablation changes the pipeline.
 
-**Experiments and benchmark** (median and p90 over ≥5 runs after a warm-up)
+**Experiments** (after a warm-up question)
 1. **Retrieval ablation:** dense → +BM25 → +rerank → +soft filters (hit@3, MRR, latency).
    `bakers eval ablation [--split]`. Needs BM25 vectors in the index (`flags.hybrid: true`, then `bakers ingest`); it refuses to run without them, as do hybrid runs of `bakers eval retrieval`. Run on all 26 document questions (dev + test), 2026-12-15, bge-m3 + bge-reranker-v2-m3 on CPU:
 
@@ -493,8 +492,8 @@ All config is validated at startup, so bad config fails fast.
    - BM25 doesn't help here, and it costs the one multi-collection miss (docs-24, co-founder). RRF scores are ranks *within* a collection, so each collection's #1 ties at 0.83, and rank-1 chunks from the wrong collections take rerank pool slots. `flags.hybrid` stays off. Fusing across collections in one query (or merging on rerank scores before the pool cut) would fix it if BM25 is needed later.
    - Soft filters change nothing on this set (no question both names a product and lacks enough hits).
    - With 26 questions, one item is ~4 points: read these as directions, not decimals.
-2. **Efficiency ladder:** baseline (top-10, all flags off) → rerank/top-3/`max_tokens` → prefix cache → KV q8_0 + FA → cache-reuse. Columns: prompt tokens, TTFT, total time, VRAM, hit@3.
-3. **LLM candidates:** Qwen3-4B, Llama 3.2 3B, Gemma ~4B, Phi-mini (a `models.yaml` swap). Measure quality, TTFT and VRAM.
+2. **Latency:** TTFT and total time per item (p50/p90) from the chat eval runs, by group, plus VRAM and tokens/s on the target box. The per-flag efficiency ladder is a next step.
+3. **LLM candidates:** Qwen3-4B against one alternative that fits in 4 GB (a `models.yaml` swap), on dev with `bakers eval chat`. Measure check pass rate, TTFT and VRAM.
 4. **Ingestion:** rules vs agent vs combined, against the gold manifest. Metrics: label accuracy, trap recall, flags found.
    `bakers eval labelling`, 2026-12-15, Qwen3-4B (35 files; the secret one is never shown to the agent):
 
@@ -508,8 +507,7 @@ All config is validated at startup, so bad config fails fast.
    - Combined, its one cost is file_027 (the virality report): it calls it off-topic, and "any exclusion stands" drops it. That error is the safe kind, and the human approval step catches it.
    - It adds `off_topic` to 030 and 29, which the rules already exclude.
    - On 036 it ran out of its 5 requests; the rules' label stands. Qwen3-4B tends to keep writing after the JSON label, so the agent reads only the first JSON object and has its own 600-token output budget.
-5. **Agents vs single agent:** prompt tokens via `/tokenize`; tool-choice accuracy if time allows.
-6. **Prompt versions** on dev: judge pass rates for each version.
+5. **Prompt versions** on dev: judge pass rates for each version.
    Deterministic checks on dev (48 items, `bakers eval chat --split dev --prompt …`), 2026-12-15, Qwen3-4B:
 
    | Prompts | All checks | outcome | tool | must_include | agent |
@@ -530,7 +528,8 @@ All config is validated at startup, so bad config fails fast.
    - v1 saw only a title for recipe and sales answers, so 11 right answers failed grounded (kitchen-08, kitchen-11, sales-01, …). It also counted the co-founder's persona-mandated recommendation as an unsupported fact, and an honest "no peanut butter row" (kitchen-10) as a refusal.
    - The two rows are different chat runs of the same prompts, so a few items moved with the assistant, not the judge (docs-07 better; sales-02, sales-10 worse).
    - Left: the sales agent (no all-time period, no payment-method data, "brownies" not matched to "Brownie", 2025 revenue given as "overall"), asking back vs guessing on follow-ups (follow-04, adv-04), and small grounding slips (docs-02, docs-09, follow-01, kitchen-01, kitchen-07).
-7. *Low priority:* embedder comparison (bge-m3 vs Qwen3-Embedding-0.6B vs embeddinggemma-300m).
+
+**Next steps (not run):** embedder comparison (bge-m3 vs Qwen3-Embedding-0.6B vs embeddinggemma-300m; bge-m3 already reaches 100% hit@3 on CPU), agents vs single agent in prompt tokens (`/tokenize`), the efficiency ladder, more LLM candidates.
 
 ---
 
@@ -538,7 +537,7 @@ All config is validated at startup, so bad config fails fast.
 
 - **No separate composer LLM call.** The role persona goes into the entry agent's system prompt instead. This saves one generation per question on the 1050 Ti.
 - **The manifest lives at `config/manifest.yaml`.** It was `data/manifest.yaml`, but `data/` is git-ignored and the manifest must be committed.
-- **`--cache-reuse` is behind a flag, off until measured.** The answer cache is dropped from v1 (§11).
+- **`--cache-reuse` is off, not measured.** The answer cache is dropped from v1 (§11).
 - **Fixed stale names and examples:**
   - The sales tool names are `get_sales` / `get_ratings` / `sales_report`.
   - The croissant recipe is `file_008`, not `file_007`.
@@ -553,13 +552,12 @@ All config is validated at startup, so bad config fails fast.
 5. **UI:** port the prototype onto the real API.
 6. **Eval set + judge;** then BM25, rerank and τ tuning (retrieval ablation).
 7. **Ingestion agent;** then the rules-vs-agent experiment.
-8. **Benchmark and model comparison;** then the efficiency flags.
+8. **LLM comparison** (Qwen3-4B vs one alternative) and latency from the eval runs.
 9. **Extensions,** only if time is left. The order is still open (anti-injection, monitoring). Follow-ups via the rewrite (§9) come before the eval, so the eval measures them.
 
 ## 16. Open
 
-- τ, the soft-filter minimum, `mem_limit` and thread counts: settled by dev data or the benchmark.
-- The OpenRouter judge model: `openai/gpt-6-luna` by default, until hand agreement says otherwise.
-- The generator model: the benchmark decides.
-- The HR proposal (ROL-03) and which extensions to build (design session 8).
-- Slides, demo script and backup video (session 9).
+- The generator model: Qwen3-4B unless the LLM comparison (§13) says otherwise.
+- Slides, demo script and backup video (#28). The slides also carry the data analysis and the HR proposal (ROL-03, design only).
+
+Settled: τ = -3.5 (§13); the judge model is `openai/gpt-6-luna`; the extensions built are follow-ups (EXT-01), evaluation and Langfuse monitoring.
