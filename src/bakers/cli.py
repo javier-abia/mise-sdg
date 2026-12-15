@@ -21,6 +21,8 @@ from bakers.kitchen.units import UNITS_FILE, read_units
 from bakers.mcp.docs import TAU
 
 if TYPE_CHECKING:
+    from langfuse import Langfuse
+
     from bakers.eval.chat import Result as ChatResult
     from bakers.eval.questions import Item
     from bakers.ingest.agent import AgentLabel
@@ -257,6 +259,17 @@ def _pct(x: float | None) -> str:
     return "-" if x is None else f"{100 * x:.0f}%"
 
 
+def _langfuse(cfg: Config, *, required: bool = True) -> "Langfuse | None":
+    """The Langfuse client with tracing on (SPEC §13 Monitoring). The evals need it."""
+    from bakers.core import tracing
+
+    try:
+        return tracing.setup(cfg.settings, environment="eval", required=required)
+    except tracing.TracingError as e:
+        typer.secho(str(e), fg="red", err=True)
+        raise typer.Exit(1) from e
+
+
 def _need_bm25(qdrant: QdrantClient) -> None:
     """Hybrid runs against a dense-only index would quietly measure dense alone."""
     if not has_bm25(qdrant):
@@ -421,6 +434,18 @@ def _as_entry(rules: ManifestEntry, got: "AgentLabel") -> ManifestEntry:
     )
 
 
+@eval_app.command("push")
+def eval_push(ctx: typer.Context) -> None:
+    """Create or update the Langfuse dataset from eval/questions.yaml (every item)."""
+    from bakers.eval import langfuse as lfe
+
+    cfg: Config = ctx.obj
+    lf = _langfuse(cfg)
+    assert lf is not None
+    n = lfe.push(lf, _items(cfg, "all"))
+    typer.echo(f"dataset {lfe.DATASET}: {n} items at {cfg.settings.langfuse_url}")
+
+
 @eval_app.command("chat")
 def eval_chat(
     ctx: typer.Context,
@@ -437,16 +462,22 @@ def eval_chat(
     from bakers.agents.router import Router
     from bakers.api.chat import Chat, JsonLines
     from bakers.eval import chat as ev
+    from bakers.eval import langfuse as lfe
 
     cfg: Config = _with_prompts(ctx.obj, prompt or [])
     s = cfg.settings
+    lf = _langfuse(cfg)
+    assert lf is not None
     items = _items(cfg, split, group)
     tag = "".join(f"-{Path(p.split('=', 1)[1]).stem}" for p in prompt or [])
     out = _out(cfg, f"chat-{split}{tag}")
     log = out.with_suffix(".api.jsonl")
     router = Router(cfg.agents, cfg.router, Embedder(s.embed_url))
     chat = Chat(cfg, llm(s.llm_url, cfg.app.max_tokens), lambda: router, JsonLines(log))
-    typer.echo(f"{len(items)} items ({split}) → {out}")
+    run_name = out.stem  # chat-<split>[-<prompt tags>]-<stamp>
+    prompts = {n: str(a.prompt) for n, a in cfg.agents.items()}
+    meta = {"split": split, "group": group or "all", "llm": cfg.models["llm"].file} | prompts
+    typer.echo(f"{len(items)} items ({split}) → {out}, Langfuse run {run_name}")
 
     def show(r: ev.Result) -> None:
         with out.open("a") as f:
@@ -456,10 +487,16 @@ def eval_chat(
         typer.echo(f"  {r.id:12} {r.total_ms or 0:>6} ms  {status}")
 
     secret = (s.secrets_dir / "jwt_secret").read_bytes()
-    results = ev.run(chat, items, secret, log, show)
+    try:
+        results, url = lfe.run_chat(lf, chat, items, secret, log, run_name, meta, show)
+    except LookupError as e:
+        typer.secho(str(e), fg="red", err=True)
+        raise typer.Exit(1) from e
+    lf.flush()
     typer.echo("")
     for name, (p, n) in sorted(ev.pass_rates(results).items()):
         typer.echo(f"  {name:20} {p}/{n}  {_pct(p / n)}")
+    typer.echo(f"\nLangfuse: {url or '(no project url)'}")
 
 
 @app.command()
@@ -494,14 +531,18 @@ def eval_judge(
     ctx: typer.Context,
     results: Annotated[Path, typer.Argument(help="A chat run: logs/eval/chat-*.jsonl.")],
     model: Annotated[str, typer.Option(help="OpenRouter model id.")] = JUDGE_MODEL,
-    sheet: Annotated[
-        int, typer.Option(help="Also write a blind hand-grading sheet of N answers.")
+    queue: Annotated[
+        int, typer.Option(help="Also put N answers in a Langfuse annotation queue to grade.")
     ] = 0,
 ) -> None:
-    """Grade a chat run with the LLM judge on OpenRouter (key: secrets/openrouter_key)."""
+    """Grade a chat run with the LLM judge on OpenRouter (key: secrets/openrouter_key).
+    Verdicts go to logs/eval/judge-*.jsonl and, as judge_* scores, to each Langfuse trace."""
     from bakers.eval import judge as ev
+    from bakers.eval import langfuse as lfe
 
     cfg: Config = ctx.obj
+    lf = _langfuse(cfg)
+    assert lf is not None
     key_file = cfg.settings.secrets_dir / "openrouter_key"
     if not key_file.is_file():
         typer.secho(f"{key_file} missing: the judge runs on OpenRouter", fg="red", err=True)
@@ -519,6 +560,8 @@ def eval_judge(
         with out.open("a") as f:
             f.write(g.model_dump_json() + "\n")
         v = g.verdict
+        if v and g.trace_id:
+            lfe.post_verdict(lf, g.trace_id, v, model)
         status = "ERROR " + (g.error or "") if v is None else ("pass" if v.passed else "FAIL")
         typer.echo(f"  {g.id:12} {status}  {v.reason if v else ''}")
 
@@ -526,22 +569,35 @@ def eval_judge(
     typer.echo("")
     for name, (p, n) in ev.pass_rates(graded).items():
         typer.echo(f"  {name:12} {p}/{n}  {_pct(p / n if n else None)}")
-    if sheet:
-        path = results.with_name(results.stem.replace("chat-", "hand-", 1) + ".yaml")
-        ev.sheet(runs, items, sheet, path)
-        typer.echo(f"\nblind sheet: {path} (fill pass: true/false, then `bakers eval agreement`)")
+    lf.flush()
+    if not any(r.trace_id for r in runs):
+        typer.secho("this run has no Langfuse traces: scores stayed local", fg="yellow")
+    elif queue:
+        name = results.stem.replace("chat-", "hand-", 1)
+        qid, n = lfe.queue(lf, name, runs, queue)
+        project = lf._get_project_id() or "-"
+        typer.echo(
+            f"\nannotation queue {name} ({n} traces): {cfg.settings.langfuse_url}"
+            f"/project/{project}/annotation-queues/{qid}\n"
+            f"grade hand_pass on each, then `bakers eval agreement {out}`"
+        )
 
 
 @eval_app.command("agreement")
 def eval_agreement(
-    hand: Annotated[Path, typer.Argument(help="The filled hand-grading sheet.")],
+    ctx: typer.Context,
     judged: Annotated[Path, typer.Argument(help="The judge run: logs/eval/judge-*.jsonl.")],
 ) -> None:
-    """How often the judge agrees with the hand grades (pass/fail)."""
-    from bakers.eval.judge import Graded, agreement
+    """How often the judge agrees with the hand grades (`hand_pass` in Langfuse)."""
+    from bakers.eval import langfuse as lfe
+    from bakers.eval.judge import Graded
+    from bakers.eval.judge import agree as compare
 
+    lf = _langfuse(ctx.obj)
+    assert lf is not None
     graded = [Graded.model_validate_json(x) for x in judged.read_text().splitlines() if x]
-    agree, n, differ = agreement(hand, graded)
+    marks = lfe.hand_marks(lf, {g.id: g.trace_id for g in graded if g.trace_id})
+    agree, n, differ = compare(dict(marks), graded)
     typer.echo(f"agreement {agree}/{n}  {_pct(agree / n if n else None)}")
     if differ:
         typer.echo(f"differ: {', '.join(differ)}")
@@ -566,7 +622,8 @@ def secrets_init(
     ctx: typer.Context,
     force: Annotated[bool, typer.Option(help="Overwrite existing secrets.")] = False,
 ) -> None:
-    """Create secrets/jwt_secret and secrets/fernet_key if missing."""
+    """Create secrets/jwt_secret and secrets/fernet_key if missing, and empty
+    secrets/langfuse_{public,secret}_key to paste the Langfuse keys into."""
     cfg: Config = ctx.obj
     for name, created in init_secrets(cfg.settings.secrets_dir, force=force).items():
         status = "created" if created else "kept (exists)"

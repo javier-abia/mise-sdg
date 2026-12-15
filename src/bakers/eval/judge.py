@@ -6,15 +6,14 @@ The judge sees what the user saw (answer, sources) plus the item's reference: th
 outcome and must_include / must_not_include. Never the secret recipe: its source carries no
 text (SPEC §9), and the chat eval stores such answers redacted, so they are skipped here.
 
-Hand grading: `sheet` writes a blind YAML (no verdicts) to fill in pass/fail; `agreement`
-compares it with the judge.
+Each verdict also goes to the chat run's Langfuse trace as `judge_*` scores. Hand grading
+happens in a Langfuse annotation queue (`hand_pass`); `agree` compares it with the judge.
 """
 
 import asyncio
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-import yaml
 from pydantic import BaseModel
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
@@ -44,6 +43,7 @@ class Graded(BaseModel):
     group: str
     verdict: Verdict | None  # None: the judge call failed
     error: str | None = None
+    trace_id: str | None = None  # the chat run's Langfuse trace
 
 
 def openrouter(model: str, key: str) -> Model:
@@ -110,10 +110,14 @@ def grade(
                 continue
             try:
                 g = Graded(
-                    id=r.id, split=r.split, group=r.group, verdict=await judge(items[r.id], r)
-                )
+                    id=r.id, split=r.split, group=r.group, verdict=await judge(items[r.id], r),
+                    trace_id=r.trace_id,
+                )  # fmt: skip
             except Exception as e:  # one bad call shouldn't lose the run
-                g = Graded(id=r.id, split=r.split, group=r.group, verdict=None, error=str(e))
+                g = Graded(
+                    id=r.id, split=r.split, group=r.group, verdict=None, error=str(e),
+                    trace_id=r.trace_id,
+                )  # fmt: skip
             progress(g)
             out.append(g)
         return out
@@ -128,40 +132,11 @@ def pass_rates(graded: Sequence[Graded]) -> dict[str, tuple[int, int]]:
     return out
 
 
-# ---- hand grading ----------------------------------------------------------------------
+# ---- hand grading (in Langfuse: bakers.eval.langfuse.queue) ---------------------------
 
 
-def sheet(results: Sequence[Result], items: dict[str, Item], n: int, path: Path) -> None:
-    """A blind grading sheet: the first `n` results spread over groups, no verdicts.
-    Fill `pass:` with true/false for each, then run `agreement`."""
-    by_group: dict[str, list[Result]] = {}
-    for r in results:
-        by_group.setdefault(r.group, []).append(r)
-    picked: list[Result] = []
-    while len(picked) < n and any(by_group.values()):
-        for g in list(by_group):
-            if by_group[g] and len(picked) < n:
-                picked.append(by_group[g].pop(0))
-    rows = [
-        {
-            "id": r.id,
-            "role": r.role,
-            "question": r.question,
-            "reference": reference(items[r.id]),
-            "sources": [
-                f"{s.get('doc_id') or s.get('title')} §{s.get('section')}" for s in r.sources
-            ],
-            "answer": r.answer,
-            "pass": None,
-        }
-        for r in picked
-    ]
-    path.write_text(yaml.safe_dump(rows, sort_keys=False, allow_unicode=True, width=100))
-
-
-def agreement(hand: Path, graded: Sequence[Graded]) -> tuple[int, int, list[str]]:
-    """(agreeing, compared, ids where they differ) over the hand-graded rows."""
-    marks = {row["id"]: row["pass"] for row in yaml.safe_load(hand.read_text()) or []}
+def agree(marks: dict[str, object], graded: Sequence[Graded]) -> tuple[int, int, list[str]]:
+    """Item id → hand pass/fail (anything else: not graded) vs the judge."""
     judged = {g.id: g.verdict.passed for g in graded if g.verdict}
     both = [i for i, m in marks.items() if isinstance(m, bool) and i in judged]
     differ = [i for i in both if marks[i] != judged[i]]

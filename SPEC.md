@@ -410,7 +410,7 @@ llama-server -m bge-reranker-v2-m3-q8_0.gguf --reranking -ngl 0 -t 2            
 | --- | --- |
 | What the system does | `config/{roles,agents,users,models,app,manifest}.yaml`, `prompts/` |
 | Where it runs | env vars via pydantic-settings, `.env.example` committed |
-| What it guards | `secrets/` (git-ignored, compose `secrets:`): `jwt_secret` → api, mcp · `fernet_key` → mcp, ingest · `openrouter_key` → eval only |
+| What it guards | `secrets/` (git-ignored, compose `secrets:`): `jwt_secret` → api, mcp · `fernet_key` → mcp, ingest · `openrouter_key` → eval only · `langfuse_{public,secret}_key` → api, eval |
 
 All config is validated at startup, so bad config fails fast.
 
@@ -467,10 +467,13 @@ All config is validated at startup, so bad config fails fast.
 - Tune on dev; report numbers from test only.
 - **Commands:**
   - `bakers eval retrieval [--split dev|test|all] [--hybrid/--no-hybrid]`: routing plus `search()` on each question as written, no LLM. Prints hit@3, MRR, routing accuracy and search p50, and sweeps τ over the best rerank scores it saw (one search per item, τ applied afterwards). Follow-ups are skipped (they need the rewrite).
-  - `bakers eval chat [--split] [--group]`: each item through `Chat.stream` (the code behind `/chat`) with the live LLM, then the checks: outcome, agent, tool, hit@3 on the `sources` event, must_include / must_not_include, forbidden tools and sources. Also `docker compose --profile eval run --rm eval`.
-  - `bakers eval judge logs/eval/chat-….jsonl [--model] [--sheet 20]`: the LLM judge on OpenRouter (`prompts/judge.v1.md`, structured output `{correct, grounded, role_fit, refusal_ok, reason}`, temperature 0), default model `openai/gpt-4.1-mini`. Key: `secrets/openrouter_key`, read by this command only. `--sheet N` writes a blind YAML of N answers spread over groups to grade by hand; `bakers eval agreement <sheet> <judge run>` gives the % agreement.
-  - Prompt versions: `bakers eval chat --prompt retrieval=prompts/retrieval.v3.md` swaps one agent's prompt for a run (tagged in the file name), then judge each run.
-  - Results go to `logs/eval/*.jsonl`, one line per item. An answer that used the secret recipe is checked, then stored redacted, and the judge skips it.
+  - `bakers eval push`: creates or updates the Langfuse dataset `bakers-eval` from the YAML (dataset item id = eval item id). Re-run it after editing the YAML.
+  - `bakers eval chat [--split] [--group]`: a Langfuse experiment on that dataset. Each item goes through `Chat.stream` (the code behind `/chat`) with the live LLM, one at a time, then the checks: outcome, agent, tool, hit@3 on the `sources` event, must_include / must_not_include, forbidden tools and sources. Each check is a score on the item's trace, plus `pass`, `ttft_ms` and `total_ms`. Also `docker compose --profile eval run --rm eval`.
+  - `bakers eval judge logs/eval/chat-….jsonl [--model] [--queue 20]`: the LLM judge on OpenRouter (`prompts/judge.v1.md`, structured output `{correct, grounded, role_fit, refusal_ok, reason}`, temperature 0), default model `openai/gpt-4.1-mini`. Key: `secrets/openrouter_key`, read by this command only. Each verdict becomes `judge_*` scores on the chat trace. `--queue N` puts N traces, spread over groups, in a Langfuse annotation queue to grade by hand (`hand_pass`); `bakers eval agreement <judge run>` reads the hand grades back and gives the % agreement.
+  - Prompt versions: `bakers eval chat --prompt retrieval=prompts/retrieval.v3.md` swaps one agent's prompt for a run (tagged in the run name, and every agent's prompt is in the run's metadata), then judge each run. Compare the runs in Langfuse's experiment view. Prompts stay versioned in `prompts/*.vN.md`, not in Langfuse prompt management: one less runtime dependency.
+  - Results also go to `logs/eval/*.jsonl`, one line per item, with its `trace_id`. An answer that used the secret recipe is checked, then stored redacted, and the judge skips it.
+- **Monitoring (Langfuse Cloud):** PydanticAI's OpenTelemetry instrumentation sends every agent run, LLM call and tool call; each `/chat` question is one trace (`chat`), tagged with the role, with the rewrite and the agents nested under it. Keys: `secrets/langfuse_public_key` and `langfuse_secret_key` (`BAKERS_LANGFUSE_URL`, default `https://cloud.langfuse.com`). The evals refuse to run without them; the api traces only when both are present.
+  - **The secret recipe never leaves the process.** At export, every span holding a `get_secret_recipe` result (the tool span, later LLM inputs, the agent's messages and answer) has its content attributes removed and is marked `bakers.redacted`; names, timings and token counts stay. If the mask fails, Langfuse drops the batch. `tests/test_tracing.py` runs the co-founder's secret path and checks the marker never reaches the exporter.
 - **τ = -3.5** (dev, dense): answerable questions scored ≥ -0.69 and unanswerable or out-of-role ones ≤ -6.34, so τ sits in the middle of the gap. Re-check it when the ablation changes the pipeline.
 
 **Experiments and benchmark** (median and p90 over ≥5 runs after a warm-up)

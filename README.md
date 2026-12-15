@@ -12,7 +12,7 @@ The test material lives in `docs/SDG_DSPractice_TechnicalTest_GenAI/` and is **g
 ```bash
 uv sync                      # Python 3.12 + dev tools
 uv run pre-commit install    # ruff, ty, pytest -m unit on commit
-uv run bakers secrets init   # secrets/jwt_secret, secrets/fernet_key (git-ignored)
+uv run bakers secrets init   # secrets/{jwt_secret,fernet_key}, empty langfuse_*_key (git-ignored)
 uv run pytest -m unit
 ```
 Config lives in `config/*.yaml` (what the system does) and env vars `BAKERS_*` (where it runs, see `.env.example`).
@@ -26,6 +26,17 @@ docker compose up -d         # qdrant :6333, llm :8080 (GPU), embed :8081, reran
 docker compose ps            # wait for (healthy)
 ```
 Plan B, generator on the host instead of Docker: see `compose.host-llm.yaml`.
+
+## Evals and tracing (Langfuse)
+Create a free project on [cloud.langfuse.com](https://cloud.langfuse.com), then paste its API keys
+into `secrets/langfuse_public_key` and `secrets/langfuse_secret_key`. The api traces every question
+once they are there; the evals need them.
+```bash
+uv run bakers eval push                  # eval/questions.yaml → dataset bakers-eval
+uv run bakers eval chat --split dev      # an experiment: one trace per item, checks as scores
+uv run bakers eval judge logs/eval/chat-dev-….jsonl --queue 20   # judge_* scores + hand-grading queue
+uv run bakers eval agreement logs/eval/judge-dev-….jsonl         # after grading hand_pass in the UI
+```
 
 Measured on the target box (GTX 1050 Ti, Qwen3-4B-Instruct-2507 Q4_K_M, `-c 2048`, KV q8_0, FA on):
 model 2376 MiB + KV 153 MiB + compute 79 MiB on the GPU; a full 2048-token request

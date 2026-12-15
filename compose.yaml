@@ -137,7 +137,9 @@ services:
     ports: ["127.0.0.1:8000:8000"]
     volumes:
       - ./logs:/app/logs   # api.jsonl
-    secrets: [jwt_secret]
+    # Langfuse keys: traces each question when both files exist (`bakers secrets init`
+    # creates them empty; paste the keys from cloud.langfuse.com → project → API keys).
+    secrets: [jwt_secret, langfuse_public_key, langfuse_secret_key]
     healthcheck:
       <<: *bakers-health
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health', timeout=2)"]
@@ -175,7 +177,9 @@ services:
     volumes:
       - ./eval:/app/eval:ro
       - ./logs:/app/logs
-    secrets: [jwt_secret]   # `eval judge` also needs openrouter_key: run it on the host
+    # Every eval run is a Langfuse experiment. `eval judge` also needs openrouter_key:
+    # run it on the host.
+    secrets: [jwt_secret, langfuse_public_key, langfuse_secret_key]
     depends_on:
       mcp: { condition: service_healthy }
       llm: { condition: service_healthy }
@@ -187,6 +191,10 @@ secrets:
     file: ./secrets/fernet_key
   jwt_secret:
     file: ./secrets/jwt_secret
+  langfuse_public_key:
+    file: ./secrets/langfuse_public_key
+  langfuse_secret_key:
+    file: ./secrets/langfuse_secret_key
 
 volumes:
   qdrant:
