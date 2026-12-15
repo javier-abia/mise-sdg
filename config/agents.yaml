@@ -56,7 +56,7 @@ agents:
 
   kitchen:
     description: Recipes as data, scaling to N servings, unit conversions and allergen filters.
-    prompt: prompts/kitchen.v2.md
+    prompt: prompts/kitchen.v3.md
     mcp: [kitchen]
     delegates: [retrieval]
     examples:
