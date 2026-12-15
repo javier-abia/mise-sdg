@@ -163,6 +163,25 @@ services:
     depends_on:
       api: { condition: service_healthy }
 
+  eval:
+    # The eval set (SPEC §13), on demand: `docker compose --profile eval run --rm eval`.
+    # Runs /chat's path in-process against the live stack; results go to logs/eval/.
+    profiles: [eval]
+    image: bakers
+    command: eval chat --split dev
+    user: "${UID:-1000}:${GID:-1000}"
+    environment:
+      <<: *bakers-env
+    volumes:
+      - ./eval:/app/eval:ro
+      - ./logs:/app/logs
+    secrets: [jwt_secret]
+    depends_on:
+      mcp: { condition: service_healthy }
+      llm: { condition: service_healthy }
+      embed: { condition: service_healthy }
+      rerank: { condition: service_healthy }
+
 secrets:
   fernet_key:
     file: ./secrets/fernet_key

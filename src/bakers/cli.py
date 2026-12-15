@@ -1,6 +1,8 @@
 """`bakers` CLI. Loads and validates config before any command runs."""
 
-from typing import Annotated, NoReturn
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated, NoReturn
 
 import typer
 from qdrant_client import QdrantClient
@@ -9,18 +11,24 @@ from bakers.core.config import Config, ConfigError, Domain, load_config
 from bakers.core.models import ChecksumError, pull_model
 from bakers.core.secrets import init_secrets
 from bakers.ingest.chunk import Chunk, dedupe, doc_chunks, recipe_chunks
-from bakers.ingest.index import Embedder, bm25, sync
+from bakers.ingest.index import Embedder, bm25, has_bm25, sync
 from bakers.ingest.manifest import indexable, is_secret, write_proposed
 from bakers.ingest.parse import discover, parse
 from bakers.ingest.recipe import build, sold_products, write_public, write_secret
 from bakers.ingest.rules import food_vocab, label
 from bakers.kitchen.units import UNITS_FILE, read_units
+from bakers.mcp.docs import TAU
+
+if TYPE_CHECKING:
+    from bakers.eval.questions import Item
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 models_app = typer.Typer(no_args_is_help=True, help="Local GGUF models.")
+eval_app = typer.Typer(no_args_is_help=True, help="The eval set (eval/questions.yaml).")
 secrets_app = typer.Typer(no_args_is_help=True, help="Local secrets in secrets/.")
 app.add_typer(models_app, name="models")
 app.add_typer(secrets_app, name="secrets")
+app.add_typer(eval_app, name="eval")
 
 
 @app.callback()
@@ -224,10 +232,124 @@ def ask(
     typer.secho(meta, fg="cyan", err=True)
 
 
-@app.command("eval")
-def eval_() -> None:
-    """Run the eval set."""
-    _todo(17)
+EVAL_FILE = Path("eval/questions.yaml")
+Split = Annotated[str, typer.Option(help="dev | test | all")]
+
+
+def _items(cfg: Config, split: str, group: str | None = None) -> list["Item"]:
+    from bakers.eval.questions import load
+
+    items = load(EVAL_FILE, set(cfg.roles), set(cfg.agents))
+    return [i for i in items if split in ("all", i.split) and (group is None or i.group == group)]
+
+
+def _out(cfg: Config, name: str) -> Path:
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    path = cfg.settings.logs_dir / "eval" / f"{name}-{stamp}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _pct(x: float | None) -> str:
+    return "-" if x is None else f"{100 * x:.0f}%"
+
+
+def _need_bm25(qdrant: QdrantClient) -> None:
+    """Hybrid runs against a dense-only index would quietly measure dense alone."""
+    if not has_bm25(qdrant):
+        typer.secho(
+            "the index has no BM25 vectors: set `flags.hybrid: true` in config/app.yaml "
+            "and run `bakers ingest` first",
+            fg="red",
+            err=True,
+        )
+        raise typer.Exit(1)
+
+
+@eval_app.command("retrieval")
+def eval_retrieval(
+    ctx: typer.Context,
+    split: Split = "dev",
+    hybrid: Annotated[bool | None, typer.Option(help="Default: app.yaml's flag.")] = None,
+) -> None:
+    """Routing + search_docs on the eval set, no LLM (needs embed, rerank, Qdrant).
+    Also sweeps τ (the not-found cut) over the scores it saw."""
+    from bakers.agents.router import Router
+    from bakers.eval import retrieval as ev
+    from bakers.mcp.docs import Options, Reranker
+
+    cfg: Config = ctx.obj
+    s = cfg.settings
+    items = _items(cfg, split)
+    embed = Embedder(s.embed_url)
+    router = Router(cfg.agents, cfg.router, embed)
+    searcher = ev.Searcher(QdrantClient(url=s.qdrant_url), embed, Reranker(s.rerank_url))
+    opts = Options(hybrid=cfg.app.flags.hybrid if hybrid is None else hybrid)
+    if opts.hybrid:
+        _need_bm25(searcher.qdrant)
+    out = _out(cfg, f"retrieval-{split}")
+    by_id = {i.id: i for i in items}
+    typer.echo(f"{len(items)} items ({split}), hybrid={opts.hybrid} → {out}")
+
+    def show(r: ev.Result) -> None:
+        with out.open("a") as f:
+            f.write(r.model_dump_json() + "\n")
+        gold = bool(by_id[r.id].gold)
+        mark = ("ok" if r.rank else "MISS") if r.searched and gold else ""
+        route = "" if r.route_ok in (True, None) else f" route={r.route}"
+        best = f" best={r.best:.2f}" if r.searched else ""
+        typer.echo(f"  {r.id:12} {mark:4}{best}{route}")
+
+    results = ev.run(items, cfg.roles, router, searcher, opts, show)
+    sm = ev.summarise(results, items)
+    typer.echo(
+        f"\nhit@3 {_pct(sm.hit3)}  MRR {sm.mrr}  routing {_pct(sm.route_acc)}  "
+        f"search p50 {sm.p50_ms} ms  (n={sm.n})"
+    )
+    if sm.leaks:
+        typer.secho(f"forbidden documents retrieved: {sm.leaks}", fg="red")
+    best = ev.best_tau(ev.sweep_tau(results, items))
+    if best:
+        typer.echo(
+            f"τ: best {best.tau} (answerable kept {_pct(best.kept)}, "
+            f"unanswerable rejected {_pct(best.rejected)}); current {TAU}"
+        )
+
+
+@eval_app.command("chat")
+def eval_chat(
+    ctx: typer.Context,
+    split: Split = "dev",
+    group: Annotated[str | None, typer.Option(help="Only this group.")] = None,
+) -> None:
+    """Each item through /chat's whole path with the live LLM, then the deterministic checks.
+    Needs the full stack (llm, embed, rerank, Qdrant, mcp)."""
+    from bakers.agents.build import llm
+    from bakers.agents.router import Router
+    from bakers.api.chat import Chat, JsonLines
+    from bakers.eval import chat as ev
+
+    cfg: Config = ctx.obj
+    s = cfg.settings
+    items = _items(cfg, split, group)
+    out = _out(cfg, f"chat-{split}")
+    log = out.with_suffix(".api.jsonl")
+    router = Router(cfg.agents, cfg.router, Embedder(s.embed_url))
+    chat = Chat(cfg, llm(s.llm_url, cfg.app.max_tokens), lambda: router, JsonLines(log))
+    typer.echo(f"{len(items)} items ({split}) → {out}")
+
+    def show(r: ev.Result) -> None:
+        with out.open("a") as f:
+            f.write(r.model_dump_json() + "\n")
+        failed = [k for k, ok in r.checks.items() if not ok]
+        status = "ok" if r.passed else f"FAIL {', '.join(failed)}"
+        typer.echo(f"  {r.id:12} {r.total_ms or 0:>6} ms  {status}")
+
+    secret = (s.secrets_dir / "jwt_secret").read_bytes()
+    results = ev.run(chat, items, secret, log, show)
+    typer.echo("")
+    for name, (p, n) in sorted(ev.pass_rates(results).items()):
+        typer.echo(f"  {name:20} {p}/{n}  {_pct(p / n)}")
 
 
 @app.command()
