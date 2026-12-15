@@ -38,13 +38,14 @@ uv run bakers eval judge logs/eval/chat-dev-….jsonl --queue 20   # judge_* sco
 uv run bakers eval report logs/eval/judge-dev-….jsonl            # readable HTML: report-dev-….html
 uv run bakers eval agreement logs/eval/judge-dev-….jsonl         # after grading hand_pass in the UI
 ```
-`eval chat` on the host needs the MCP server, which compose keeps internal (no published port).
-Point at its container instead:
+`eval chat` on the host needs the MCP server, which `compose.yaml` keeps internal. For dev,
+the `compose.dev.yaml` override publishes it on `127.0.0.1:9000` (the default `BAKERS_MCP_URL`),
+and `--build` puts your current code in the image:
 ```bash
-export BAKERS_MCP_URL=http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' mise-mcp-1):9000
+echo 'COMPOSE_FILE=compose.yaml:compose.dev.yaml' >> .env   # once; compose reads .env
+docker compose up -d --build                                # after every code change
 ```
-Or run it in compose, `docker compose --profile eval run --rm eval`, after `docker compose build`
-so the image has your current code. `eval judge` runs on the host (it needs `secrets/openrouter_key`).
+Or run it in compose, `docker compose --profile eval run --rm --build eval`. `eval judge` runs on the host (it needs `secrets/openrouter_key`).
 
 Measured on the target box (GTX 1050 Ti, Qwen3-4B-Instruct-2507 Q4_K_M, `-c 2048`, KV q8_0, FA on):
 model 2376 MiB + KV 153 MiB + compute 79 MiB on the GPU; a full 2048-token request

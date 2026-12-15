@@ -1,0 +1,11 @@
+# Dev override: publish mcp on 127.0.0.1:9000 so the host-side CLI (`bakers eval chat`,
+# `bakers chat`) reaches it at the default BAKERS_MCP_URL. compose.yaml keeps mcp
+# internal (SPEC §12); localhost only, and every call still needs a valid JWT.
+#
+#   docker compose -f compose.yaml -f compose.dev.yaml up -d --build
+#
+# Or once, so plain `docker compose` uses it: put COMPOSE_FILE=compose.yaml:compose.dev.yaml
+# in .env (git-ignored).
+services:
+  mcp:
+    ports: ["127.0.0.1:9000:9000"]
