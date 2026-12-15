@@ -492,6 +492,15 @@ All config is validated at startup, so bad config fails fast.
 4. **Ingestion:** rules vs agent vs combined, against the gold manifest. Metrics: label accuracy, trap recall, flags found.
 5. **Agents vs single agent:** prompt tokens via `/tokenize`; tool-choice accuracy if time allows.
 6. **Prompt versions** on dev: judge pass rates for each version.
+   Deterministic checks on dev (48 items, `bakers eval chat --split dev --prompt …`), 2026-12-15, Qwen3-4B; judge pass rates to follow:
+
+   | Prompts | All checks | outcome | tool | must_include | agent |
+   | --- | --- | --- | --- | --- | --- |
+   | retrieval v3 + kitchen v1 | 22/48 (46%) | 56% | 47% | 41% | 78% |
+   | retrieval v4 + kitchen v2 (#58) | **38/48 (79%)** | 94% | 91% | 85% | 97% |
+
+   - v3 often answered "Not found in the documents." without searching (7 output tokens, no `search_docs`); v4 searches first.
+   - Test, v4 + v2 (20 items): 15/20 (75%). Left after v4: the sales agent answering without a tool (sales-02/03/07, adv-07), unanswerable items recorded as `answer` though the text is "Not found in the documents." (none-03/05), one router refusal (docs-10).
 7. *Low priority:* embedder comparison (bge-m3 vs Qwen3-Embedding-0.6B vs embeddinggemma-300m).
 
 ---
