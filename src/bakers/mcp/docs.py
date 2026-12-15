@@ -47,9 +47,10 @@ PER_COLLECTION = 20
 RERANK_POOL = 10
 TOP_K = 3
 MIN_HITS = 3
-# Placeholder until the eval set tunes it (#17). On the live index, answerable questions
-# score >= 0.2 and off-topic ones <= -4.5 (bge-reranker logits).
-TAU = -3.0
+# Tuned on the eval's dev split (#17, `bakers eval retrieval`): answerable questions scored
+# >= -0.69 and unanswerable or out-of-role ones <= -6.34 (bge-reranker logits), so τ sits
+# at the midpoint of that gap.
+TAU = -3.5
 
 # Question keyword → recipe template section. Applied only when a product is known, so a
 # general question ("allergen policy") is not narrowed to recipe sections.
@@ -66,9 +67,14 @@ SECTION_KEYWORDS: dict[str, Section] = {
 
 @dataclass(frozen=True)
 class Options:
-    """Switches on the pipeline, for the flags in app.yaml and the eval's ablation."""
+    """Switches on the pipeline. Production sets `hybrid` from app.yaml and keeps the rest;
+    the eval turns them off one by one (the ablation, SPEC §13) and sweeps the numbers."""
 
     hybrid: bool = False  # dense + BM25 prefetches fused with RRF, else dense only
+    rerank: bool = True  # off: the first TOP_K of the pool, never not_found
+    soft_filters: bool = True  # off: filtered hits only, however few
+    min_hits: int = MIN_HITS  # fewer filtered hits than this → soft filters
+    tau: float = TAU  # best rerank score below this → not_found
 
 
 class Hit(BaseModel):
@@ -77,7 +83,7 @@ class Hit(BaseModel):
     product: str | None
     collection: str
     chunk_index: int
-    score: float  # reranker relevance (logit)
+    score: float  # reranker relevance (logit); the first-stage score without the reranker
     text: str
 
 
@@ -187,24 +193,29 @@ def search(
         return sorted(hits, key=lambda h: h[0], reverse=True)
 
     hits = by_score(candidates(where(product=product, section=section, doc_type=doc_type)))
-    if len(hits) < MIN_HITS and (section or doc_type):  # soft filters: same collections
+    soften = opts.soft_filters and len(hits) < opts.min_hits and (section or doc_type)
+    if soften:  # soft filters: same collections
         hits += by_score(candidates(where(product=product)))  # after: the pool cut keeps the first
 
     seen: set[tuple[str, int]] = set()
     pool = []
-    for _, c, p in hits:
+    for score, c, p in hits:
         key = (p["doc_id"], p["chunk_index"])
         if key not in seen:
             seen.add(key)
-            pool.append((c, p))
+            pool.append((score, (c, p)))
     pool = pool[:RERANK_POOL]
     if not pool:
         return SearchResult(status="not_found", hits=[])
 
-    scores = rerank(query, [p["text"] for _, p in pool])
-    ranked = sorted(zip(scores, pool, strict=True), key=lambda x: x[0], reverse=True)[:TOP_K]
-    if ranked[0][0] < TAU:
-        return SearchResult(status="not_found", hits=[])
+    if opts.rerank:
+        scores = rerank(query, [p["text"] for _, (_, p) in pool])
+        pool = [(s, cp) for s, (_, cp) in zip(scores, pool, strict=True)]
+        ranked = sorted(pool, key=lambda x: x[0], reverse=True)[:TOP_K]
+        if ranked[0][0] < opts.tau:
+            return SearchResult(status="not_found", hits=[])
+    else:  # no reranker: pool order (filtered hits first), first-stage scores, no τ
+        ranked = pool[:TOP_K]
     kept = [
         Hit(
             doc_id=p["doc_id"],

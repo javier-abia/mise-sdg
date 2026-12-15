@@ -467,6 +467,11 @@ All config is validated at startup, so bad config fails fast.
   - An **LLM judge on OpenRouter** (offline `bakers eval` only, temperature 0) grades each answer pass/fail on Correct · Grounded · Role fit · Refusal OK.
   - About 20 answers are graded by hand to measure how often the judge agrees.
 - Tune on dev; report numbers from test only.
+- **Commands:**
+  - `bakers eval retrieval [--split dev|test|all] [--hybrid/--no-hybrid]`: routing plus `search()` on each question as written, no LLM. Prints hit@3, MRR, routing accuracy and search p50, and sweeps τ over the best rerank scores it saw (one search per item, τ applied afterwards). Follow-ups are skipped (they need the rewrite).
+  - `bakers eval chat [--split] [--group]`: each item through `Chat.stream` (the code behind `/chat`) with the live LLM, then the checks: outcome, agent, tool, hit@3 on the `sources` event, must_include / must_not_include, forbidden tools and sources. Also `docker compose --profile eval run --rm eval`.
+  - Results go to `logs/eval/*.jsonl`, one line per item.
+- **τ = -3.5** (dev, dense): answerable questions scored ≥ -0.69 and unanswerable or out-of-role ones ≤ -6.34, so τ sits in the middle of the gap. Re-check it when the ablation changes the pipeline.
 
 **Experiments and benchmark** (median and p90 over ≥5 runs after a warm-up)
 1. **Retrieval ablation:** dense → +BM25 → +rerank → +soft filters (hit@3, MRR, latency).
