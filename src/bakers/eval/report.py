@@ -112,6 +112,8 @@ $("#q").oninput = apply;
 def expected(item: Item) -> list[str]:
     """The item's reference in plain words (the judge sees the same facts)."""
     lines = ["Should: " + " or ".join(OUTCOMES.get(o, o) for o in item.outcome)]
+    if item.expect:
+        lines.append("Looks like: " + item.expect)
     if item.must_include:
         any_of = [" or ".join(f"“{x}”" for x in alts) for alts in item.must_include]
         lines.append("Should mention: " + ", ".join(any_of))

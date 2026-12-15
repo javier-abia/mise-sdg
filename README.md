@@ -35,8 +35,16 @@ once they are there; the evals need them.
 uv run bakers eval push                  # eval/questions.yaml → dataset bakers-eval
 uv run bakers eval chat --split dev      # an experiment: one trace per item, checks as scores
 uv run bakers eval judge logs/eval/chat-dev-….jsonl --queue 20   # judge_* scores + hand-grading queue
+uv run bakers eval report logs/eval/judge-dev-….jsonl            # readable HTML: report-dev-….html
 uv run bakers eval agreement logs/eval/judge-dev-….jsonl         # after grading hand_pass in the UI
 ```
+`eval chat` on the host needs the MCP server, which compose keeps internal (no published port).
+Point at its container instead:
+```bash
+export BAKERS_MCP_URL=http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' mise-mcp-1):9000
+```
+Or run it in compose, `docker compose --profile eval run --rm eval`, after `docker compose build`
+so the image has your current code. `eval judge` runs on the host (it needs `secrets/openrouter_key`).
 
 Measured on the target box (GTX 1050 Ti, Qwen3-4B-Instruct-2507 Q4_K_M, `-c 2048`, KV q8_0, FA on):
 model 2376 MiB + KV 153 MiB + compute 79 MiB on the GPU; a full 2048-token request

@@ -2,15 +2,19 @@
 fit · Refusal OK, with one reason. Offline only (`bakers eval judge`): it runs on OpenRouter,
 and its key is read only here, never by the api or mcp.
 
-The judge sees what the user saw (answer, sources) plus the item's reference: the expected
-outcome and must_include / must_not_include. Never the secret recipe: its source carries no
-text (SPEC §9), and the chat eval stores such answers redacted, so they are skipped here.
+The judge sees what the user saw (answer, sources), what each tool returned (the recipe or
+sales data behind the answer), the role's persona (what the assistant was told to do, e.g.
+end with a recommendation), plus the item's reference: the expected outcome and
+must_include / must_not_include. Never the secret recipe: its source carries no text
+(SPEC §9), and the chat eval stores such answers redacted with no tool results, so they are
+skipped here.
 
 Each verdict also goes to the chat run's Langfuse trace as `judge_*` scores. Hand grading
 happens in a Langfuse annotation queue (`hand_pass`); `agree` compares it with the judge.
 """
 
 import asyncio
+import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -19,7 +23,7 @@ from pydantic_ai import Agent
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
 
-from bakers.eval.chat import REDACTED, Result
+from bakers.eval.chat import REDACTED, SECRET_TOOL, Result
 from bakers.eval.questions import Item
 
 CRITERIA = ("correct", "grounded", "role_fit", "refusal_ok")
@@ -55,6 +59,8 @@ def openrouter(model: str, key: str) -> Model:
 
 def reference(item: Item) -> str:
     lines = [f"Expected outcome: {' or '.join(item.outcome)}."]
+    if item.expect:
+        lines.append(f"A correct answer: {item.expect}")
     if item.must_include:
         alts = ["one of: " + " / ".join(a) if len(a) > 1 else a[0] for a in item.must_include]
         lines.append(f"Must contain: {'; '.join(alts)}.")
@@ -67,16 +73,38 @@ def reference(item: Item) -> str:
     return "\n".join(lines)
 
 
-def prompt(item: Item, r: Result) -> str:
+MAX_RESULT_CHARS = 8000  # per tool result: a sales report is long, the judge needs the gist
+
+
+def tool_results(r: Result) -> str:
+    """What each tool returned, as compact JSON. search_docs hits are already in Sources."""
+    out = []
+    for t in r.tool_results:
+        if t["tool"] in (SECRET_TOOL, "search_docs") or t["tool"].startswith("ask_"):
+            continue  # the secret never; delegates' text is not data
+        body = (
+            t["result"]
+            if isinstance(t["result"], str)
+            else json.dumps(t["result"], ensure_ascii=False, default=str)
+        )
+        if len(body) > MAX_RESULT_CHARS:
+            body = body[:MAX_RESULT_CHARS] + " …[truncated]"
+        out.append(f"[{t['tool']}]\n{body}")
+    return "\n\n".join(out)
+
+
+def prompt(item: Item, r: Result, persona: str = "") -> str:
     sources = "\n\n".join(
         f"[{s.get('doc_id') or s.get('title')} §{s.get('section') or '-'}]\n{s.get('text') or ''}"
         for s in r.sources
     )
     return (
         f"Role: {item.role}\n"
+        f"Persona the assistant was told to follow: {persona.strip() or '(none)'}\n"
         f"Question: {r.question}\n\n"
         f"Reference:\n{reference(item)}\n\n"
         f"Sources:\n{sources or '(none)'}\n\n"
+        f"Tool results:\n{tool_results(r) or '(none)'}\n\n"
         f"Tools called: {', '.join(r.tools) or '(none)'}\n\n"
         f"Answer:\n{r.answer or '(empty)'}\n\n"
         f"Shown to the user as: {r.outcome}"
@@ -84,7 +112,10 @@ def prompt(item: Item, r: Result) -> str:
 
 
 class Judge:
-    def __init__(self, model: Model, instructions: Path) -> None:
+    def __init__(
+        self, model: Model, instructions: Path, personas: dict[str, str] | None = None
+    ) -> None:
+        self._personas = personas or {}
         self._agent = Agent(
             model,
             name="judge",
@@ -94,7 +125,8 @@ class Judge:
         )
 
     async def __call__(self, item: Item, r: Result) -> Verdict:
-        return (await self._agent.run(prompt(item, r))).output
+        persona = self._personas.get(item.role, "")
+        return (await self._agent.run(prompt(item, r, persona))).output
 
 
 def grade(

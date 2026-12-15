@@ -186,6 +186,10 @@ def test_chat_eval_reads_the_run(repo_cfg: Config, mcp_url: str, tmp_path: Path)
     assert r.tools == ["search_docs"]
     assert r.agent == "retrieval"
     assert r.passed, r.checks
+    # What the tool returned is kept for the judge, and never reaches the API log.
+    assert [t["tool"] for t in r.tool_results] == ["search_docs"]
+    assert isinstance(r.tool_results[0]["result"], dict)
+    assert "tool_results" not in log.read_text() and '"hits"' not in log.read_text()
 
 
 def test_ladder_adds_one_stage_per_step() -> None:
@@ -227,6 +231,25 @@ def test_judge_prompt_carries_the_reference_not_the_checks() -> None:
     assert "one of: 15,028 / 15028" in p
     assert "Must not contain: Gamonéu" in p
     assert "Answer:\n15,028 €" in p
+
+
+def test_judge_prompt_shows_tool_results_and_persona_never_the_secret() -> None:
+    from bakers.eval import judge
+
+    r = cres(
+        answer="185 g butter",
+        tool_results=[
+            {"tool": "get_recipe", "depth": 1, "result": {"product": "Brownies", "qty": 185}},
+            {"tool": "get_secret_recipe", "depth": 1, "result": {"text": "zz-secret"}},
+            {"tool": "search_docs", "depth": 0, "result": {"hits": ["already in Sources"]}},
+            {"tool": "ask_kitchen", "depth": 0, "result": "delegate text"},
+        ],
+    )
+    p = judge.prompt(item(expect="Lists 185 g butter."), r, "End with a recommendation.")
+    assert '[get_recipe]\n{"product": "Brownies", "qty": 185}' in p
+    assert "zz-secret" not in p and "already in Sources" not in p and "delegate" not in p
+    assert "Persona the assistant was told to follow: End with a recommendation." in p
+    assert "A correct answer: Lists 185 g butter." in p
 
 
 def test_agreement_counts_graded_items_only() -> None:
@@ -273,3 +296,4 @@ def test_secret_answers_are_stored_redacted(repo_cfg: Config, mcp_url: str, tmp_
     [r] = chat.run(c, [it], JWT, log)
     assert r.checks["must_include"]  # checked on the real answer
     assert "zz-secret-marker" not in r.model_dump_json()
+    assert r.tool_results == []  # the secret's tool result never reaches the judge

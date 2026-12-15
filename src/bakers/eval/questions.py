@@ -58,6 +58,7 @@ class Item(BaseModel):
     must_not_include: list[str] = []
     must_not_retrieve: list[str] = []
     must_not_tool: list[str] = []
+    expect: str | None = None  # the right answer in words, for the judge and the report
 
     @model_validator(mode="after")
     def _consistent(self) -> "Item":

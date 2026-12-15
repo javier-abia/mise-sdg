@@ -518,6 +518,7 @@ def _with_prompts(cfg: Config, swaps: list[str]) -> Config:
 
 
 JUDGE_MODEL = "openai/gpt-6-luna"
+JUDGE_PROMPT = Path("prompts/judge.v2.md")
 
 
 def _chat_results(path: Path) -> list["ChatResult"]:
@@ -531,6 +532,7 @@ def eval_judge(
     ctx: typer.Context,
     results: Annotated[Path, typer.Argument(help="A chat run: logs/eval/chat-*.jsonl.")],
     model: Annotated[str, typer.Option(help="OpenRouter model id.")] = JUDGE_MODEL,
+    prompt: Annotated[Path, typer.Option(help="The judge's instructions.")] = JUDGE_PROMPT,
     queue: Annotated[
         int, typer.Option(help="Also put N answers in a Langfuse annotation queue to grade.")
     ] = 0,
@@ -551,10 +553,15 @@ def eval_judge(
     runs = _chat_results(results)
     out = results.with_name(results.name.replace("chat-", "judge-", 1))
     out.unlink(missing_ok=True)
-    judge = ev.Judge(
-        ev.openrouter(model, key_file.read_text().strip()), Path("prompts/judge.v1.md")
-    )
-    typer.echo(f"{len(runs)} answers, judge {model} → {out}")
+    if not any(r.tool_results for r in runs):
+        typer.secho(
+            "this run has no tool results (made before they were recorded): the judge can't "
+            "check recipe or sales facts. Re-run `bakers eval chat` for a fair grade.",
+            fg="yellow",
+        )
+    personas = {name: role.persona.read_text() for name, role in cfg.roles.items()}
+    judge = ev.Judge(ev.openrouter(model, key_file.read_text().strip()), prompt, personas)
+    typer.echo(f"{len(runs)} answers, judge {model} ({prompt.name}) → {out}")
 
     def show(g: ev.Graded) -> None:
         with out.open("a") as f:
