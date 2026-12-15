@@ -40,7 +40,7 @@ agents:
 
   sales:
     description: Sales and customer ratings, computed from the sales data.
-    prompt: prompts/sales.v1.md
+    prompt: prompts/sales.v2.md
     mcp: [sales]
     examples:
       - How much revenue did we make in 2024?
