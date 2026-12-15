@@ -205,6 +205,8 @@ Don't rely on the `file_0NN` naming pattern (`file_29.docx` breaks it).
 - **Read-only tools:** `get_outline`, `read_section` (≤400 tokens), `find_similar`, `check_ingredients` (share of the ingredients found in the 028/036 food list).
 - **Output:** `{domain, include, flags[], reason, confidence}`. The flags are `non_food`, `off_topic`, `confidential`, `injection`, `pii`, `duplicate`, `conflicting_versions`, `llm_boilerplate` and `parse_failure`.
 - **Rules and the agent always both run.** Any exclusion or flag from either one stands, disagreements are highlighted, and a human approves the result.
+- **Implementation** (`bakers.ingest.agent`): the tools run in-process on the parsed text (`check_ingredients` is the rules' own food-share check). When both include a file but disagree on the domain, the domain fewer roles can read wins (strategy < hr/bakery < general), so a merge never widens access. The secret file is never shown to the agent: the rules mark it first.
+- **Experiment:** `bakers eval labelling [--no-agent]` scores rules, agent and combined against `config/manifest.yaml` (label accuracy, trap recall, flags found) and logs each disagreement. The rules score 100/100/100: gold was reviewed against them, so the agent's value shows in what it adds, not in the rules' row.
 
 ---
 
@@ -490,6 +492,18 @@ All config is validated at startup, so bad config fails fast.
 2. **Efficiency ladder:** baseline (top-10, all flags off) → rerank/top-3/`max_tokens` → prefix cache → KV q8_0 + FA → cache-reuse. Columns: prompt tokens, TTFT, total time, VRAM, hit@3.
 3. **LLM candidates:** Qwen3-4B, Llama 3.2 3B, Gemma ~4B, Phi-mini (a `models.yaml` swap). Measure quality, TTFT and VRAM.
 4. **Ingestion:** rules vs agent vs combined, against the gold manifest. Metrics: label accuracy, trap recall, flags found.
+   `bakers eval labelling`, 2026-12-15, Qwen3-4B (35 files; the secret one is never shown to the agent):
+
+   | Labeller | Label accuracy | Trap recall | Flags found | Wrong |
+   | --- | --- | --- | --- | --- |
+   | rules | 100% | 100% | 100% | - |
+   | agent | 86% | 67% | 56% | 006, 027, 028, 032, 035 |
+   | combined | 97% | 100% | 100% | 027 |
+
+   - Alone, the agent misses traps: it includes 006 and 028, whose ingredients are real food. It also puts hr and bakery procedures in `general`.
+   - Combined, its one cost is file_027 (the virality report): it calls it off-topic, and "any exclusion stands" drops it. That error is the safe kind, and the human approval step catches it.
+   - It adds `off_topic` to 030 and 29, which the rules already exclude.
+   - On 036 it ran out of its 5 requests; the rules' label stands. Qwen3-4B tends to keep writing after the JSON label, so the agent reads only the first JSON object and has its own 600-token output budget.
 5. **Agents vs single agent:** prompt tokens via `/tokenize`; tool-choice accuracy if time allows.
 6. **Prompt versions** on dev: judge pass rates for each version.
    Deterministic checks on dev (48 items, `bakers eval chat --split dev --prompt …`), 2026-12-15, Qwen3-4B; judge pass rates to follow:
