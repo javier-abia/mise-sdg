@@ -215,3 +215,25 @@ def best_tau(points: Sequence[TauPoint]) -> TauPoint | None:
     if not points:
         return None
     return max(points, key=lambda p: (p.accuracy, p.kept, -p.tau))
+
+
+# ---- ablation (SPEC §13, experiment 1) -------------------------------------------------
+
+# Each step adds one stage to the one before. "production" is what runs today (flags off).
+LADDER: dict[str, Options] = {
+    "dense": Options(hybrid=False, rerank=False, soft_filters=False),
+    "+bm25": Options(hybrid=True, rerank=False, soft_filters=False),
+    "+rerank": Options(hybrid=True, rerank=True, soft_filters=False),
+    "+soft filters": Options(hybrid=True, rerank=True, soft_filters=True),
+    "production (dense+rerank+soft)": Options(hybrid=False, rerank=True, soft_filters=True),
+}
+
+
+def table(rows: dict[str, Summary]) -> str:
+    """The ladder as a Markdown table."""
+    lines = ["| Pipeline | hit@3 | MRR | Search p50 (ms) |", "| --- | --- | --- | --- |"]
+    for name, sm in rows.items():
+        hit = "-" if sm.hit3 is None else f"{100 * sm.hit3:.0f}%"
+        p50 = "-" if sm.p50_ms is None else f"{sm.p50_ms:.0f}"
+        lines.append(f"| {name} | {hit} | {sm.mrr} | {p50} |")
+    return "\n".join(lines)

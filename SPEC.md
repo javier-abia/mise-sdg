@@ -475,6 +475,20 @@ All config is validated at startup, so bad config fails fast.
 
 **Experiments and benchmark** (median and p90 over ≥5 runs after a warm-up)
 1. **Retrieval ablation:** dense → +BM25 → +rerank → +soft filters (hit@3, MRR, latency).
+   `bakers eval ablation [--split]`. Needs BM25 vectors in the index (`flags.hybrid: true`, then `bakers ingest`); it refuses to run without them, as do hybrid runs of `bakers eval retrieval`. Run on all 26 document questions (dev + test), 2026-12-15, bge-m3 + bge-reranker-v2-m3 on CPU:
+
+   | Pipeline | hit@3 | MRR | Search p50 |
+   | --- | --- | --- | --- |
+   | dense | 96% | 0.917 | 98 ms |
+   | +BM25 (RRF) | 96% | 0.904 | 112 ms |
+   | +rerank | 96% | 0.962 | 7.5 s |
+   | +soft filters | 96% | 0.962 | 7.5 s |
+   | dense + rerank + soft filters (production) | **100%** | **0.974** | 6.8 s |
+
+   - The reranker is the stage that pays (MRR +0.06) and the one that costs (≈7 s of the 7.5 s).
+   - BM25 doesn't help here, and it costs the one multi-collection miss (docs-24, co-founder). RRF scores are ranks *within* a collection, so each collection's #1 ties at 0.83, and rank-1 chunks from the wrong collections take rerank pool slots. `flags.hybrid` stays off. Fusing across collections in one query (or merging on rerank scores before the pool cut) would fix it if BM25 is needed later.
+   - Soft filters change nothing on this set (no question both names a product and lacks enough hits).
+   - With 26 questions, one item is ~4 points: read these as directions, not decimals.
 2. **Efficiency ladder:** baseline (top-10, all flags off) → rerank/top-3/`max_tokens` → prefix cache → KV q8_0 + FA → cache-reuse. The answer cache is measured as a separate scenario with ~30% repeated questions. Columns: prompt tokens, TTFT, total time, VRAM, hit@3.
 3. **LLM candidates:** Qwen3-4B, Llama 3.2 3B, Gemma ~4B, Phi-mini (a `models.yaml` swap). Measure quality, TTFT and VRAM.
 4. **Ingestion:** rules vs agent vs combined, against the gold manifest. Metrics: label accuracy, trap recall, flags found.
