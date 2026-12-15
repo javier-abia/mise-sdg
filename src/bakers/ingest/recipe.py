@@ -256,7 +256,7 @@ _ALLERGEN_WORDS: dict[Allergen, str] = {
     "eggs": r"eggs?",
     "fish": r"fish",
     "peanuts": r"peanuts?",
-    "nuts": r"nuts|tree nuts|almonds?|hazelnuts?|walnuts?|pistachios?|cashews?|pecans?",
+    "nuts": r"nuts?|tree nuts?|almonds?|hazelnuts?|walnuts?|pistachios?|cashews?|pecans?",
     "soya": r"soya?",
     "milk": r"milk|dairy|lactose",
     "celery": r"celery",

@@ -140,6 +140,10 @@ def test_sales_totals_and_product_match(tiny: SalesDB) -> None:
     assert out["period"]["label"] == "all"
 
 
+def test_plural_product_resolves_to_singular(tiny: SalesDB) -> None:
+    assert tiny.get_sales("all", product="brownies")["product"] == "Brownie"
+
+
 def test_unknown_product_lists_valid_ones(tiny: SalesDB) -> None:
     with pytest.raises(ToolError, match="Valid products: Brownie, Lemonade"):
         tiny.get_sales("all", product="Cheesecake")

@@ -259,7 +259,7 @@ def test_include_lists_recipes_with_it(kitchen: Kitchen) -> None:
 
 
 @pytest.mark.parametrize(
-    ("word", "eu14"), [("dairy", "milk"), ("almonds", "nuts"), ("Eggs", "eggs")]
+    ("word", "eu14"), [("dairy", "milk"), ("almonds", "nuts"), ("nut", "nuts"), ("Eggs", "eggs")]
 )
 def test_allergen_words_map_to_eu14(kitchen: Kitchen, word: str, eu14: str) -> None:
     assert kitchen.find_by_allergen(word).allergens == [eu14]
