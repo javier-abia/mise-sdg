@@ -49,6 +49,7 @@ class Reply:
     agent: str | None = None
     partial: bool = False
     cached: bool = False
+    context: dict[str, Any] | None = None  # from `done`: send it with the next question
 
     def add(self, e: Event) -> None:
         match e.name:
@@ -68,6 +69,7 @@ class Reply:
                 self.agent = e.data.get("agent")
                 self.partial = bool(e.data.get("partial"))
                 self.cached = bool(e.data.get("cached"))
+                self.context = e.data.get("context")
 
 
 class Api:
@@ -92,13 +94,17 @@ class Api:
         r.raise_for_status()
         return Me(**r.json())
 
-    def chat(self, token: str, question: str) -> Iterator[Event]:
-        """The answer's events as they arrive. A dropped connection or a server failure
-        ends the stream with an `error` event; an expired token raises `Unauthorized`."""
+    def chat(
+        self, token: str, question: str, context: dict[str, Any] | None = None
+    ) -> Iterator[Event]:
+        """The answer's events as they arrive. `context` is the last `done`'s, for
+        follow-ups. A dropped connection or a server failure ends the stream with an `error`
+        event; an expired token raises `Unauthorized`."""
+        body: dict[str, Any] = {"question": question}
+        if context:
+            body["context"] = context
         try:
-            with self.http.stream(
-                "POST", "/chat", json={"question": question}, headers=_auth(token)
-            ) as r:
+            with self.http.stream("POST", "/chat", json=body, headers=_auth(token)) as r:
                 if r.status_code == 401:
                     raise Unauthorized
                 if r.status_code != 200:

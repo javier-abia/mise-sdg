@@ -16,10 +16,17 @@ router:
     - '^\W*(thanks|thank you|thx|cheers)( (so|very) much| a lot)?\W*$'
     - '^\W*((hi|hello|hey)\W+)?(what can you (do|help( me)? with)|how can you help( me)?)\W*$'
 
+# Follow-ups (SPEC §9): a question sent with the previous one is rewritten to stand alone
+# ("and the brownie?" → "How much time do I need to make the brownie?") before routing.
+# One call, no tools, only the user's two questions. Small talk is never rewritten.
+rewrite:
+  prompt: prompts/rewrite.v1.md
+  max_tokens: 60
+
 agents:
   retrieval:
     description: Answers from the bakery's documents (recipes, procedures, policies), with sources.
-    prompt: prompts/retrieval.v2.md
+    prompt: prompts/retrieval.v3.md
     mcp: [docs]
     examples:
       - What allergens does the lemon pie contain?

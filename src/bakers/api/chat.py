@@ -10,6 +10,13 @@
       ▼
     sources, [not_found], done            (error on timeout or failure)
 
+Follow-ups (SPEC §9): the client sends back the `context` from the last `done`, which holds
+the last question as it was answered. With one, the new question is first rewritten to stand
+alone ("and the brownie?" → "How much time do I need to make the brownie?"); the router and
+the agent see only the rewrite, and `done` returns it as the next context. The context only
+ever holds the user's own questions (or a rewrite of them), never answers or tool results,
+so the secret never gets in.
+
 The agent run is a task feeding a queue, so tokens leave as they are generated, and a client
 that goes away cancels the run. Each question writes one JSON line to `logs/api.jsonl`:
 timings, route, tool calls (names and argument names) and token counts. Never tool results,
@@ -31,7 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from pydantic_ai import RunContext
 from pydantic_ai.messages import (
     AgentStreamEvent,
@@ -46,6 +53,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import Model
 
 from bakers.agents.build import Answer, Turn, build_agents, run
+from bakers.agents.rewrite import MAX_QUESTION, Rewriter
 from bakers.agents.router import Router
 from bakers.api.render import Source, artifact, sources, status
 from bakers.core.auth import Identity
@@ -58,8 +66,25 @@ TIMEOUT_MESSAGE = "The answer took too long. Try again, or ask a narrower questi
 ERROR_MESSAGE = "Something went wrong while answering. Try again."
 RECIPE_LOOKUPS = {"get_recipe", "scale_recipe"}
 # The retrieval prompt's reply to a question that names no product ("how long does it
-# take?"): each question comes alone, so there is nothing to search for yet.
+# take?") that the rewrite couldn't complete either: nothing to search for yet.
 ASK_PRODUCT = "Which product do you mean?"
+
+
+class Context(BaseModel):
+    """What a follow-up may refer to (SPEC §9): the last question, standalone. Only the
+    user's own words, never answers or tool results."""
+
+    model_config = {"extra": "ignore"}  # a field this version doesn't know is dropped
+
+    question: str | None = None
+
+    @field_validator("question", mode="before")
+    @classmethod
+    def _drop_bad(cls, v: object) -> str | None:
+        # Dropped, not a 422 (SPEC §9). Too long can't be a question the API answered.
+        if not isinstance(v, str) or not 0 < len(v := v.strip()) <= MAX_QUESTION:
+            return None
+        return v
 
 
 @dataclass(frozen=True)
@@ -116,6 +141,7 @@ class Chat:
         mcp_url: str | None = None,
     ) -> None:
         self.cfg, self.logs = cfg, logs
+        self.rewriter = Rewriter(model, cfg.rewrite.prompt, cfg.rewrite.max_tokens)
         self._make_router, self._router = router, None
         self._router_lock = threading.Lock()
         self._agents = {
@@ -129,8 +155,11 @@ class Chat:
                 self._router = self._make_router()
             return self._router
 
-    async def stream(self, question: str, who: Identity, token: str) -> AsyncIterator[Event]:
+    async def stream(
+        self, question: str, who: Identity, token: str, context: Context | None = None
+    ) -> AsyncIterator[Event]:
         r = _Run()
+        ctx = context or Context()
         record: dict[str, Any] = {
             "ts": datetime.now(UTC).isoformat(),
             "user": who.user,
@@ -141,7 +170,7 @@ class Chat:
         # timeout there would cancel whoever consumes this stream, not the run.
         deadline = asyncio.get_running_loop().time() + self.cfg.app.timeout_s
         try:
-            async for event in self._answer(question, who, token, r, record, deadline):
+            async for event in self._answer(question, ctx, who, token, r, record, deadline):
                 yield event
         except TimeoutError:
             record["outcome"] = "timeout"
@@ -156,9 +185,27 @@ class Chat:
             record.setdefault("outcome", "cancelled")  # the client left mid-answer
             self.logs.write(record)
 
+    async def _rewrite(self, previous: str, question: str, record: dict[str, Any]) -> str:
+        """`question` made standalone with `previous`, or as asked if the call fails."""
+        t = time.perf_counter()
+        try:
+            rw = await self.rewriter(previous, question)
+        except Exception:
+            log.warning("rewrite failed; answering the question as asked", exc_info=True)
+            record["rewrite"] = {"question": None, "ms": round(1000 * (time.perf_counter() - t))}
+            return question
+        record["rewrite"] = {
+            "question": rw.question,  # the user's words, rephrased: no tool output
+            "ms": round(1000 * (time.perf_counter() - t)),
+            "input_tokens": rw.usage.input_tokens,
+            "output_tokens": rw.usage.output_tokens,
+        }
+        return rw.question
+
     async def _answer(
         self,
         question: str,
+        ctx: Context,
         who: Identity,
         token: str,
         r: _Run,
@@ -167,18 +214,24 @@ class Chat:
     ) -> AsyncIterator[Event]:
         loop = asyncio.get_running_loop()
         role = self.cfg.roles[who.role]
-        routing = asyncio.to_thread(lambda: self.router().route(question, role))
+        router = await asyncio.wait_for(asyncio.to_thread(self.router), deadline - loop.time())
+        if ctx.question and not router.smalltalk(question):
+            question = await asyncio.wait_for(
+                self._rewrite(ctx.question, question, record), deadline - loop.time()
+            )
+        routing = asyncio.to_thread(router.route, question, role)
         route = await asyncio.wait_for(routing, deadline - loop.time())
         record["route"] = {"agent": route.agent, "reason": route.reason, "score": route.score}
+        kept = ctx.model_dump(exclude_none=True)  # no agent ran: the context stays as it was
         if route.reason == "smalltalk":
             record |= {"outcome": "smalltalk", "requests": 0}
             yield Event("token", role.greeting)
-            yield Event("done", {"agent": None, "partial": False, "cached": False})
+            yield Event("done", {"agent": None, "partial": False, "cached": False, "context": kept})
             return
         if route.agent is None:
             record["outcome"] = "refusal"
             yield Event("refusal", {"message": self.cfg.router.refusal})
-            yield Event("done", {"agent": None, "partial": False, "cached": False})
+            yield Event("done", {"agent": None, "partial": False, "cached": False, "context": kept})
             return
 
         # The run feeds a queue, so tokens leave as they are generated. It ends with its
@@ -231,6 +284,8 @@ class Chat:
             yield Event("sources", [s.model_dump(exclude_none=True) for s in r.sources])
         if found_nothing:
             yield Event("not_found", {})
+        # The question as answered: what the next follow-up refers back to.
+        out = Context(question=question)
         record |= {
             "outcome": "not_found" if found_nothing else "answer",
             "agent": answer.agent,
@@ -240,7 +295,15 @@ class Chat:
             "input_tokens": answer.usage.input_tokens,
             "output_tokens": answer.usage.output_tokens,
         }
-        yield Event("done", {"agent": answer.agent, "partial": answer.partial, "cached": False})
+        yield Event(
+            "done",
+            {
+                "agent": answer.agent,
+                "partial": answer.partial,
+                "cached": False,
+                "context": out.model_dump(exclude_none=True),
+            },
+        )
 
 
 def _translate(depth: int, e: AgentStreamEvent, r: _Run) -> list[Event]:
@@ -283,4 +346,10 @@ class ChatRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
     question: str
+    context: Context | None = None  # the last `done`'s, sent back (SPEC §9)
     conversation_id: str | None = None  # accepted but unused: saved chats are out of scope for v1
+
+    @field_validator("context", mode="before")
+    @classmethod
+    def _drop_bad_context(cls, v: object) -> object:
+        return v if isinstance(v, dict) else None  # dropped, not a 422 (SPEC §9)

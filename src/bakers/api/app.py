@@ -102,7 +102,7 @@ def build_app(cfg: Config, chat: Chat, jwt_secret: bytes, checks: list[Probe]) -
     async def chat_(body: ChatRequest, auth: Auth) -> AsyncIterator[ServerSentEvent]:
         # A client that leaves cancels this generator, and with it the agent run.
         who, token = auth
-        async for e in chat.stream(body.question, who, token):
+        async for e in chat.stream(body.question, who, token, body.context):
             yield ServerSentEvent(event=e.name, data=e.data)
 
     @app.get("/health")

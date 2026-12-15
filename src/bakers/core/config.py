@@ -143,8 +143,16 @@ class RouterSpec(_Strict):
     smalltalk: Annotated[list[str], AfterValidator(_regexes)] = []
 
 
+class RewriteSpec(_Strict):
+    """Follow-up rewrite (SPEC §9): previous question + new one → one standalone question."""
+
+    prompt: Path
+    max_tokens: int = Field(gt=0)  # a question is ~20 tokens
+
+
 class AgentsFile(_Strict):
     router: RouterSpec
+    rewrite: RewriteSpec
     agents: dict[str, AgentSpec] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -242,6 +250,7 @@ class Config(_Strict):
     roles: dict[str, Role]
     agents: dict[str, AgentSpec]
     router: RouterSpec
+    rewrite: RewriteSpec
     users: dict[str, User]
     app: AppFile
     models: dict[ModelRole, ModelSpec]
@@ -295,12 +304,15 @@ def load_config(settings: Settings | None = None) -> Config:
     for name, spec in agents_file.agents.items():
         if not spec.prompt.is_file():
             raise ConfigError(f"agents.yaml: agent {name!r}: prompt file {spec.prompt} not found")
+    if not (rewrite := agents_file.rewrite.prompt).is_file():
+        raise ConfigError(f"agents.yaml: rewrite: prompt file {rewrite} not found")
 
     return Config(
         settings=settings,
         roles=roles,
         agents=agents_file.agents,
         router=agents_file.router,
+        rewrite=agents_file.rewrite,
         users=users,
         app=app,
         models=models,

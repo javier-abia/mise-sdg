@@ -11,7 +11,6 @@ import httpx
 import pytest
 import streamlit as st
 from conftest import serve
-from pydantic_ai.models.function import FunctionModel
 from streamlit.testing.v1 import AppTest
 from test_api import PASSWORDS, FixedRouter, Script, mcp_url  # noqa: F401 (fixture)
 from test_mcp import JWT, deps  # noqa: F401 (fixture)
@@ -37,14 +36,18 @@ def api_url(
     mcp_url: str,  # noqa: F811
     tmp_path: Path,
 ) -> Iterator[Callable[..., str]]:
-    """`api_url(*steps)`: the real API app on a local port, its model scripted by `steps`."""
+    """`api_url(*steps)`: the real API app on a local port, its model scripted by `steps`.
+    `api_url.scripts` keeps every script made, for the prompts the model saw."""
+    scripts: list[Script] = []
     with ExitStack() as stack:
 
         def make(*steps: Steps) -> str:
-            model = FunctionModel(stream_function=Script(*steps))
-            chat = Chat(repo_cfg, model, FixedRouter, JsonLines(tmp_path / "log"), mcp_url)
+            scripts.append(script := Script(*steps))
+            log = JsonLines(tmp_path / "log")
+            chat = Chat(repo_cfg, script.model(), FixedRouter, log, mcp_url)
             return stack.enter_context(serve(build_app(repo_cfg, chat, JWT, [])))
 
+        make.scripts = scripts  # ty: ignore[missing-attribute]
         yield make
 
 
@@ -158,7 +161,7 @@ def test_sidebar_shows_user_and_only_the_roles_agents(app_at: Callable[..., AppT
     assert "**Ana**" in side
     assert "Scale recipes" in side
     assert "Sales, ratings" not in side
-    assert any("answered on its own" in c.value for c in at.caption)
+    assert not any("answered on its own" in c.value for c in at.caption)  # follow-ups work
 
 
 def test_docs_answer_keeps_citations_and_shows_source_cards(
@@ -225,3 +228,35 @@ def test_api_down_is_a_red_box_with_retry(
     at.button(key="retry-0").click().run()
     assert not at.error
     assert "Back up." in markdown(at)
+
+
+def test_client_sends_the_context_and_reads_it_back(api_url: Callable[..., str]) -> None:
+    a = Api.at(api_url("It takes 2 hours."))
+    token = a.login("ana", PASSWORDS["ana"])
+    reply = Reply()
+    for e in a.chat(token, "how long does it take?", {"question": "the lemon pie recipe"}):
+        reply.add(e)
+    assert reply.context == {"question": "how long does it take?"}  # Script copies it
+    script = api_url.scripts[-1]  # ty: ignore[missing-attribute]
+    assert script.rewrote == [
+        "Previous: the lemon pie recipe\nLast: how long does it take?\nRewrite:"
+    ]
+
+
+def test_follow_up_carries_the_context_until_new_chat(
+    app_at: Callable[..., AppTest], api_url: Callable[..., str]
+) -> None:
+    at = app_at(
+        [("search_docs", {"query": "lemon pie recipe"})],
+        "The lemon pie [a §b].",
+        "It takes 2 hours.",
+        "Which product do you mean?",
+    )
+    ask_in(log_in(at, "ana"), "tell me the lemon pie recipe")
+    ask_in(at, "how long does it take?")
+    at.button(key="new-chat").click().run()
+    ask_in(at, "how long does it take?")
+    script = api_url.scripts[-1]  # ty: ignore[missing-attribute]
+    assert script.rewrote == [  # the second question only: New chat dropped the context
+        "Previous: tell me the lemon pie recipe\nLast: how long does it take?\nRewrite:"
+    ]
