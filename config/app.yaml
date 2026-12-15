@@ -5,3 +5,4 @@ max_tokens: 300          # per LLM response (SPEC §11 token budget)
 timeout_s: 60            # per /chat question; then an `error` event (SPEC §9)
 flags:
   answer_cache: false
+  hybrid: false          # dense + BM25 with RRF (SPEC §6); off per the ablation (§13). Re-run `bakers ingest` after changing it

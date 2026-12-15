@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import httpx
 import pytest
-from conftest import call, serve, token, tools
+from conftest import call, serve, token, tools, word_sparse
 from cryptography.fernet import Fernet
 from fastmcp.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
@@ -66,7 +66,7 @@ def deps(tmp_path_factory: pytest.TempPathFactory) -> Deps:
         )
         for d in DOMAINS
     }
-    sync(qdrant, FakeEmbedder(), files, "m")
+    sync(qdrant, FakeEmbedder(), files, "m", sparse=word_sparse)
     key = Fernet.generate_key()
     units = read_units("file_028", WORKBOOK)
     assert units is not None
@@ -82,6 +82,7 @@ def deps(tmp_path_factory: pytest.TempPathFactory) -> Deps:
         SalesDB(write_tiny(tmp / "ds"), NOW),
         Kitchen({"file_002": Recipe(doc_id="file_002", product="Lemon Pie")}),
         units,
+        word_sparse,
     )
 
 

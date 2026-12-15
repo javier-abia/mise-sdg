@@ -9,7 +9,7 @@ from bakers.core.config import Config, ConfigError, Domain, load_config
 from bakers.core.models import ChecksumError, pull_model
 from bakers.core.secrets import init_secrets
 from bakers.ingest.chunk import Chunk, dedupe, doc_chunks, recipe_chunks
-from bakers.ingest.index import Embedder, sync
+from bakers.ingest.index import Embedder, bm25, sync
 from bakers.ingest.manifest import indexable, is_secret, write_proposed
 from bakers.ingest.parse import discover, parse
 from bakers.ingest.recipe import build, sold_products, write_public, write_secret
@@ -125,8 +125,10 @@ def _index(cfg: Config, files: dict[str, tuple[Domain, list[Chunk]]]) -> None:
         raise typer.Exit(1)
     qdrant = QdrantClient(url=cfg.settings.qdrant_url)
     model = cfg.models["embed"].sha256  # a new embedder reindexes everything
-    report = sync(qdrant, Embedder(cfg.settings.embed_url), files, model)
-    typer.echo(f"\nqdrant {cfg.settings.qdrant_url}:")
+    hybrid = cfg.app.flags.hybrid  # BM25 vectors only when search uses them
+    sparse = bm25 if hybrid else None
+    report = sync(qdrant, Embedder(cfg.settings.embed_url), files, model, sparse=sparse)
+    typer.echo(f"\nqdrant {cfg.settings.qdrant_url} ({'dense + BM25' if hybrid else 'dense'}):")
     for source, n in report.indexed.items():
         typer.echo(f"  {source}: {n} chunks → {files[source][0]}")
     for source in report.removed:
