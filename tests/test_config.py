@@ -90,7 +90,7 @@ def test_role_agent_must_exist(config_dir: Path) -> None:
 
 def test_missing_agent_prompt_is_rejected(config_dir: Path) -> None:
     agents = config_dir / "agents.yaml"
-    agents.write_text(agents.read_text().replace("prompts/sales.v1.md", "prompts/nope.md"))
+    agents.write_text(agents.read_text().replace("prompts/sales.v2.md", "prompts/nope.md"))
     with pytest.raises(ConfigError, match=r"nope\.md"):
         load_config()
 
