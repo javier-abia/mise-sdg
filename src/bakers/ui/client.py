@@ -49,6 +49,7 @@ class Reply:
     agent: str | None = None
     partial: bool = False
     cached: bool = False
+    seconds: float | None = None  # measured by the UI, from sending to `done`
     context: dict[str, Any] | None = None  # from `done`: send it with the next question
 
     def add(self, e: Event) -> None:

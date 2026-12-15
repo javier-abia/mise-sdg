@@ -2,6 +2,7 @@
 app served over HTTP with a scripted model. Asserts what a user sees."""
 
 import os
+import re
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from pathlib import Path
@@ -260,3 +261,8 @@ def test_follow_up_carries_the_context_until_new_chat(
     assert script.rewrote == [  # the second question only: New chat dropped the context
         "Previous: tell me the lemon pie recipe\nLast: how long does it take?\nRewrite:"
     ]
+
+
+def test_answer_caption_shows_agent_and_time(app_at: Callable[..., AppTest]) -> None:
+    at = ask_in(log_in(app_at("Hello."), "sam"), "q")
+    assert any(re.fullmatch(r"Sales · \d+\.\d s", c.value) for c in at.caption), at.caption
