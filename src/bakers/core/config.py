@@ -44,6 +44,7 @@ class Settings(BaseSettings):
     rerank_url: str = "http://localhost:8082"
     mcp_url: str = "http://localhost:9000"
     api_url: str = "http://localhost:8000"
+    langfuse_url: str = "https://cloud.langfuse.com"  # keys: secrets/langfuse_{public,secret}_key
 
 
 class _Strict(BaseModel):

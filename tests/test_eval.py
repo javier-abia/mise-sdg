@@ -229,29 +229,18 @@ def test_judge_prompt_carries_the_reference_not_the_checks() -> None:
     assert "Answer:\n15,028 €" in p
 
 
-def test_hand_sheet_is_blind_and_agreement_counts(tmp_path: Path) -> None:
-    import yaml
-
+def test_agreement_counts_graded_items_only() -> None:
     from bakers.eval import judge
 
-    items = {i: item(id=i, group=g) for i, g in [("a", "docs"), ("b", "sales"), ("c", "docs")]}
-    results = [cres(id=i, group=items[i].group) for i in items]
-    path = tmp_path / "hand.yaml"
-    judge.sheet(results, items, 2, path)
-    rows = yaml.safe_load(path.read_text())
-    assert [r["id"] for r in rows] == ["a", "b"]  # one per group first
-    assert all(r["pass"] is None for r in rows)
-
-    rows[0]["pass"], rows[1]["pass"] = True, True
-    path.write_text(yaml.safe_dump(rows))
     ok = judge.Verdict(correct=True, grounded=True, role_fit=True, refusal_ok=True, reason="")
+    bad = ok.model_copy(update={"correct": False})
     graded = [
         judge.Graded(id="a", split="dev", group="docs", verdict=ok),
-        judge.Graded(
-            id="b", split="dev", group="sales", verdict=ok.model_copy(update={"correct": False})
-        ),
+        judge.Graded(id="b", split="dev", group="sales", verdict=bad),
+        judge.Graded(id="c", split="dev", group="docs", verdict=None, error="timeout"),
     ]
-    assert judge.agreement(path, graded) == (1, 2, ["b"])
+    marks: dict[str, object] = {"a": True, "b": True, "c": True, "d": False, "e": None}
+    assert judge.agree(marks, graded) == (1, 2, ["b"])
 
 
 def test_secret_answers_are_stored_redacted(repo_cfg: Config, mcp_url: str, tmp_path: Path) -> None:  # noqa: F811

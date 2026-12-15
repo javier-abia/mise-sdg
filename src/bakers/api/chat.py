@@ -56,6 +56,7 @@ from bakers.agents.build import Answer, Turn, build_agents, run
 from bakers.agents.rewrite import MAX_QUESTION, Rewriter
 from bakers.agents.router import Router
 from bakers.api.render import Source, artifact, sources, status
+from bakers.core import tracing
 from bakers.core.auth import Identity
 from bakers.core.config import Config
 from bakers.kitchen.recipes import NO_RECIPE
@@ -169,8 +170,14 @@ class Chat:
         # The deadline is checked on every wait inside `_answer`, never around a `yield`: a
         # timeout there would cancel whoever consumes this stream, not the run.
         deadline = asyncio.get_running_loop().time() + self.cfg.app.timeout_s
+        traced = tracing.start_turn(who.user, who.role, question)
+        if traced:
+            record["trace_id"] = traced.trace_id
+        answer: list[str] = []
         try:
-            async for event in self._answer(question, ctx, who, token, r, record, deadline):
+            async for event in self._answer(question, ctx, who, token, r, record, deadline, traced):
+                if event.name == "token":
+                    answer.append(event.data)
                 yield event
         except TimeoutError:
             record["outcome"] = "timeout"
@@ -184,6 +191,10 @@ class Chat:
             record |= {"ttft_ms": ttft, "total_ms": r.ms(), "tools": r.tools}
             record.setdefault("outcome", "cancelled")  # the client left mid-answer
             self.logs.write(record)
+            if traced:
+                tools = [t["tool"] for t in r.tools]
+                keep = ("outcome", "agent", "route", "partial", "ttft_ms", "total_ms", "tools")
+                traced.finish("".join(answer), tools, {k: record[k] for k in keep if k in record})
 
     async def _rewrite(self, previous: str, question: str, record: dict[str, Any]) -> str:
         """`question` made standalone with `previous`, or as asked if the call fails."""
@@ -211,14 +222,18 @@ class Chat:
         r: _Run,
         record: dict[str, Any],
         deadline: float,
+        traced: tracing.Turn | None = None,
     ) -> AsyncIterator[Event]:
         loop = asyncio.get_running_loop()
+        # The rewrite and the agents run in the trace's context, so their spans nest under it.
+        in_trace = traced.context if traced else None
         role = self.cfg.roles[who.role]
         router = await asyncio.wait_for(asyncio.to_thread(self.router), deadline - loop.time())
         if ctx.question and not router.smalltalk(question):
-            question = await asyncio.wait_for(
-                self._rewrite(ctx.question, question, record), deadline - loop.time()
+            rewrite = asyncio.create_task(
+                self._rewrite(ctx.question, question, record), context=in_trace
             )
+            question = await asyncio.wait_for(rewrite, deadline - loop.time())
         routing = asyncio.to_thread(router.route, question, role)
         route = await asyncio.wait_for(routing, deadline - loop.time())
         record["route"] = {"agent": route.agent, "reason": route.reason, "score": route.score}
@@ -259,7 +274,7 @@ class Chat:
             else:
                 queue.put_nowait(answer)
 
-        task = asyncio.create_task(go(route.agent))
+        task = asyncio.create_task(go(route.agent), context=in_trace)
         try:
             while not isinstance(
                 item := await asyncio.wait_for(queue.get(), deadline - loop.time()), Answer

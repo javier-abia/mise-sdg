@@ -133,9 +133,11 @@ def default_app(cfg: Config) -> FastAPI:
     from bakers.agents.build import llm
     from bakers.agents.router import Router
     from bakers.api.chat import JsonLines
+    from bakers.core import tracing
     from bakers.ingest.index import Embedder
 
     s = cfg.settings
+    tracing.setup(s, environment="production", required=False)  # only with its keys
     chat = Chat(
         cfg,
         llm(s.llm_url, cfg.app.max_tokens),

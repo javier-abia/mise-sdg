@@ -12,6 +12,7 @@ dependencies = [
     "fastmcp>=4.2.8",
     "firecrawl-anydoc>=0.2.5",
     "httpx>=0.29.0",
+    "langfuse>=5.3.0",
     "pandas>=3.1.2",
     "pydantic>=2.14.4",
     "pydantic-ai-slim[mcp,openai]>=2.77.0",

@@ -40,6 +40,7 @@ class Result(BaseModel):
     total_ms: int | None
     rewrite: str | None  # follow-ups: the question as rewritten
     checks: dict[str, bool]  # check name → passed
+    trace_id: str | None = None  # its Langfuse trace, when run as an experiment
 
     @property
     def passed(self) -> bool:
