@@ -2,6 +2,7 @@
 checks score what they claim. No services: the router and search are scripted."""
 
 from collections import Counter
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -185,3 +186,13 @@ def test_chat_eval_reads_the_run(repo_cfg: Config, mcp_url: str, tmp_path: Path)
     assert r.tools == ["search_docs"]
     assert r.agent == "retrieval"
     assert r.passed, r.checks
+
+
+def test_ladder_adds_one_stage_per_step() -> None:
+    steps = list(retrieval.LADDER.values())[:4]
+    changed = [
+        sum(getattr(a, f) != getattr(b, f) for f in ("hybrid", "rerank", "soft_filters"))
+        for a, b in pairwise(steps)
+    ]
+    assert changed == [1, 1, 1]
+    assert steps[-1].hybrid and steps[-1].rerank and steps[-1].soft_filters

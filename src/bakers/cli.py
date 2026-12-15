@@ -1,5 +1,6 @@
 """`bakers` CLI. Loads and validates config before any command runs."""
 
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, NoReturn
@@ -314,6 +315,34 @@ def eval_retrieval(
             f"τ: best {best.tau} (answerable kept {_pct(best.kept)}, "
             f"unanswerable rejected {_pct(best.rejected)}); current {TAU}"
         )
+
+
+@eval_app.command("ablation")
+def eval_ablation(ctx: typer.Context, split: Split = "test") -> None:
+    """Retrieval ablation: dense → +BM25 → +rerank → +soft filters (hit@3, MRR, p50).
+    Documents questions only; no LLM (needs embed, rerank, Qdrant, and an ingest with BM25:
+    `flags.hybrid: true` in app.yaml, then `bakers ingest`)."""
+    from bakers.agents.router import Router
+    from bakers.eval import retrieval as ev
+    from bakers.mcp.docs import Reranker
+
+    cfg: Config = ctx.obj
+    s = cfg.settings
+    items = [i for i in _items(cfg, split) if i.gold and i.group != "followup"]
+    embed = Embedder(s.embed_url)
+    router = Router(cfg.agents, cfg.router, embed)
+    searcher = ev.Searcher(QdrantClient(url=s.qdrant_url), embed, Reranker(s.rerank_url))
+    _need_bm25(searcher.qdrant)
+    out = _out(cfg, f"ablation-{split}")
+    rows = {}
+    for name, opts in ev.LADDER.items():
+        typer.echo(f"{name}: {len(items)} items ({split})…")
+        results = ev.run(items, cfg.roles, router, searcher, opts)
+        with out.open("a") as f:
+            for r in results:
+                f.write(json.dumps({"pipeline": name, **r.model_dump()}) + "\n")
+        rows[name] = ev.summarise(results, items)
+    typer.echo(f"\n{ev.table(rows)}\n\nper item: {out}")
 
 
 @eval_app.command("chat")
