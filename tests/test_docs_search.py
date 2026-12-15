@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 
 import pytest
+from conftest import word_sparse
 from fastmcp.exceptions import ToolError
 from qdrant_client import QdrantClient
 
@@ -11,7 +12,7 @@ from bakers.ingest.chunk import Chunk
 from bakers.ingest.index import Embedder, sync
 from bakers.ingest.parse import SECTIONS
 from bakers.mcp import docs
-from bakers.mcp.docs import TAU, keyword_section, search
+from bakers.mcp.docs import TAU, Options, keyword_section, search
 
 pytestmark = [
     pytest.mark.unit,
@@ -78,7 +79,7 @@ def qdrant() -> QdrantClient:
             )
         ],
     )
-    sync(q, embed, files, "m")
+    sync(q, embed, files, "m", sparse=word_sparse)
     return q
 
 
@@ -172,3 +173,33 @@ def test_no_collections_is_not_found(qdrant: QdrantClient) -> None:
 )
 def test_keyword_section(query: str, section: str | None) -> None:
     assert keyword_section(query, "Oreo Glazed Donuts") == section
+
+
+def _pool(qdrant: QdrantClient, query: str, hybrid: bool) -> list[str]:
+    rerank = Rerank()
+    search(
+        qdrant, embed, rerank, ["bakery"], query, opts=Options(hybrid=hybrid), sparse=word_sparse
+    )
+    return rerank.calls[0]
+
+
+def test_hybrid_brings_keyword_matches_into_the_pool(qdrant: QdrantClient) -> None:
+    """Dense ties everywhere here (one vector for all), so only BM25 can rank the chunk
+    that shares the query's words first."""
+    target = "Red Velvet Cake — Allergen information: details"
+    assert _pool(qdrant, "velvet allergen", hybrid=True)[0] == target
+
+
+def test_hybrid_keeps_filters_and_collections(qdrant: QdrantClient) -> None:
+    out = search(
+        qdrant,
+        embed,
+        Rerank(),
+        ["bakery"],
+        "Lemon Pie allergen secret hr note",
+        product="Apple Pie",
+        opts=Options(hybrid=True),
+        sparse=word_sparse,
+    )
+    assert {h.collection for h in out.hits} == {"bakery"}
+    assert {h.product for h in out.hits} == {"Apple Pie"}

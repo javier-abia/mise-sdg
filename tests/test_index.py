@@ -1,11 +1,12 @@
 from collections.abc import Sequence
 
 import pytest
-from qdrant_client import QdrantClient
+from conftest import word_sparse
+from qdrant_client import QdrantClient, models
 
 from bakers.core.config import Domain
 from bakers.ingest.chunk import Chunk
-from bakers.ingest.index import DOMAINS, Embedder, sync
+from bakers.ingest.index import BM25, DENSE, DOMAINS, Embedder, has_bm25, sync
 
 pytestmark = [
     pytest.mark.unit,
@@ -60,7 +61,7 @@ def _docs(q: QdrantClient, domain: str) -> list[tuple[str, str]]:
 
 
 def _run(q: QdrantClient, files: dict[str, tuple[Domain, list[Chunk]]], model: str = MODEL):
-    return sync(q, FakeEmbedder(), files, model)
+    return sync(q, FakeEmbedder(), files, model, sparse=word_sparse)
 
 
 def test_one_collection_per_domain(qdrant: QdrantClient) -> None:
@@ -73,8 +74,8 @@ def test_one_collection_per_domain(qdrant: QdrantClient) -> None:
 def test_second_run_does_nothing(qdrant: QdrantClient) -> None:
     files = {"a.pdf": _chunks("a", "hr", "x", "y"), "b.pdf": _chunks("b", "bakery", "z")}
     embed = FakeEmbedder()
-    first = sync(qdrant, embed, files, MODEL)
-    second = sync(qdrant, embed, files, MODEL)
+    first = sync(qdrant, embed, files, MODEL, sparse=word_sparse)
+    second = sync(qdrant, embed, files, MODEL, sparse=word_sparse)
     assert first.indexed == {"a.pdf": 2, "b.pdf": 1}
     assert (second.indexed, second.skipped, second.removed) == ({}, ["a.pdf", "b.pdf"], [])
     assert embed.calls == 2
@@ -116,7 +117,13 @@ def test_last_file_of_a_domain_dropped_empties_it(qdrant: QdrantClient) -> None:
 def test_crash_mid_run_then_domain_change_leaves_nothing_behind(qdrant: QdrantClient) -> None:
     _run(qdrant, {"a.pdf": _chunks("a", "bakery", "x")})
     with pytest.raises(Crash):  # dies after deleting stale points, before upserting
-        sync(qdrant, CrashingEmbedder(), {"a.pdf": _chunks("a", "bakery", "changed")}, MODEL)
+        sync(
+            qdrant,
+            CrashingEmbedder(),
+            {"a.pdf": _chunks("a", "bakery", "changed")},
+            MODEL,
+            sparse=word_sparse,
+        )
     _run(qdrant, {"a.pdf": _chunks("a", "strategy", "x")})
     assert (_docs(qdrant, "bakery"), _docs(qdrant, "strategy")) == ([], [("a", "x")])
 
@@ -127,3 +134,39 @@ def test_partially_indexed_file_is_redone(qdrant: QdrantClient) -> None:
     points, _ = qdrant.scroll("hr", limit=1)
     qdrant.delete("hr", points_selector=[points[0].id])
     assert _run(qdrant, files).indexed == {"a.pdf": 2}
+
+
+def _vectors(q: QdrantClient, domain: str) -> set[str]:
+    points, _ = q.scroll(domain, limit=1, with_vectors=True)
+    vector = points[0].vector
+    assert isinstance(vector, dict)
+    return set(vector)
+
+
+def test_points_carry_a_bm25_vector_with_sparse(qdrant: QdrantClient) -> None:
+    _run(qdrant, {"a.pdf": _chunks("a", "hr", "fire exit")})
+    assert _vectors(qdrant, "hr") == {DENSE, BM25}
+    assert has_bm25(qdrant)
+
+
+def test_dense_only_without_sparse(qdrant: QdrantClient) -> None:
+    sync(qdrant, FakeEmbedder(), {"a.pdf": _chunks("a", "hr", "fire exit")}, MODEL)
+    assert _vectors(qdrant, "hr") == {DENSE}
+    assert not has_bm25(qdrant)
+
+
+def test_switching_bm25_on_or_off_reindexes(qdrant: QdrantClient) -> None:
+    files = {"a.pdf": _chunks("a", "hr", "x")}
+    assert sync(qdrant, FakeEmbedder(), files, MODEL).indexed == {"a.pdf": 1}
+    assert _run(qdrant, files).indexed == {"a.pdf": 1}
+    assert _vectors(qdrant, "hr") == {DENSE, BM25}
+    assert sync(qdrant, FakeEmbedder(), files, MODEL).indexed == {"a.pdf": 1}
+    assert _vectors(qdrant, "hr") == {DENSE}
+
+
+def test_collection_without_bm25_is_rebuilt(qdrant: QdrantClient) -> None:
+    params = models.VectorParams(size=1024, distance=models.Distance.COSINE)
+    qdrant.create_collection("hr", vectors_config={DENSE: params})
+    report = _run(qdrant, {"a.pdf": _chunks("a", "hr", "x")})
+    assert report.indexed == {"a.pdf": 1}
+    assert BM25 in (qdrant.get_collection("hr").config.params.sparse_vectors or {})

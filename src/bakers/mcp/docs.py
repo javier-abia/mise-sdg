@@ -2,7 +2,9 @@
 
 1. Filters: an unknown `product` is a `ToolError` listing the valid ones (the agent sees it as
    a retry). Keyword rules fill a missing `section` when the question names a product.
-2. Each collection the role allows: top `PER_COLLECTION` dense hits.
+2. Each collection the role allows: top `PER_COLLECTION` hits. Dense only, or with `hybrid`
+   dense + BM25 prefetches fused with RRF (both under the same filters). RRF scores are
+   ranks, so the pool interleaves collections by rank rather than by cosine.
 3. Soft filters: with fewer than `MIN_HITS` filtered hits, hits without the quality filters
    (`section`, `doc_type`) join them, after the filtered ones. `product` stays: it names
    what the question is about. The collections never change.
@@ -14,6 +16,7 @@
 
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Literal
 
 import httpx
@@ -22,7 +25,7 @@ from pydantic import BaseModel
 from qdrant_client import QdrantClient, models
 
 from bakers.core.config import DocType
-from bakers.ingest.index import DENSE
+from bakers.ingest.index import BM25, DENSE, Sparse, bm25
 
 Embed = Callable[[Sequence[str]], list[list[float]]]
 Rerank = Callable[[str, Sequence[str]], list[float]]
@@ -59,6 +62,13 @@ SECTION_KEYWORDS: dict[str, Section] = {
     r"utensils?|equipment|tools?": "Utensils needed",
     r"how long|prep(aration)? time|minutes|hours": "Preparation time",
 }
+
+
+@dataclass(frozen=True)
+class Options:
+    """Switches on the pipeline, for the flags in app.yaml and the eval's ablation."""
+
+    hybrid: bool = False  # dense + BM25 prefetches fused with RRF, else dense only
 
 
 class Hit(BaseModel):
@@ -131,6 +141,9 @@ def search(
     product: str | None = None,
     section: Section | None = None,
     doc_type: DocType | None = None,
+    *,
+    opts: Options = Options(),
+    sparse: Sparse = bm25,
 ) -> SearchResult:
     if not collections:
         return SearchResult(status="not_found", hits=[])
@@ -149,21 +162,33 @@ def search(
         ]
         return models.Filter(must=list(must)) if must else None
 
-    def dense(flt: models.Filter | None) -> list[tuple[float, str, dict]]:
+    def candidates(flt: models.Filter | None) -> list[tuple[float, str, dict]]:
         out = []
         for c in collections:
-            points = qdrant.query_points(
-                c, query=vector, using=DENSE, query_filter=flt, limit=PER_COLLECTION
-            ).points
+            if opts.hybrid:
+                prefetch = [
+                    models.Prefetch(query=vector, using=DENSE, filter=flt, limit=PER_COLLECTION),
+                    models.Prefetch(
+                        query=sparse(query), using=BM25, filter=flt, limit=PER_COLLECTION
+                    ),
+                ]
+                fused = models.FusionQuery(fusion=models.Fusion.RRF)
+                points = qdrant.query_points(
+                    c, prefetch=prefetch, query=fused, limit=PER_COLLECTION
+                ).points
+            else:
+                points = qdrant.query_points(
+                    c, query=vector, using=DENSE, query_filter=flt, limit=PER_COLLECTION
+                ).points
             out += [(p.score, c, p.payload or {}) for p in points]
         return out
 
     def by_score(hits: list[tuple[float, str, dict]]) -> list[tuple[float, str, dict]]:
         return sorted(hits, key=lambda h: h[0], reverse=True)
 
-    hits = by_score(dense(where(product=product, section=section, doc_type=doc_type)))
+    hits = by_score(candidates(where(product=product, section=section, doc_type=doc_type)))
     if len(hits) < MIN_HITS and (section or doc_type):  # soft filters: same collections
-        hits += by_score(dense(where(product=product)))  # after: the pool cut keeps the first
+        hits += by_score(candidates(where(product=product)))  # after: the pool cut keeps the first
 
     seen: set[tuple[str, int]] = set()
     pool = []

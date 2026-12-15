@@ -33,11 +33,11 @@ from starlette.routing import Mount, Route
 from bakers.core.access import MOUNTS, capabilities
 from bakers.core.auth import Identity, verify_token
 from bakers.core.config import Config, DocType, Role
-from bakers.ingest.index import DOMAINS, Embedder
+from bakers.ingest.index import DOMAINS, Embedder, Sparse, bm25
 from bakers.ingest.recipe import SECRET_FILES
 from bakers.kitchen.recipes import AllergenResult, Kitchen, Scaled, load_recipes
 from bakers.kitchen.units import UNITS_FILE, Conversion, UnitTables, convert
-from bakers.mcp.docs import Embed, Rerank, Reranker, SearchResult, Section, search
+from bakers.mcp.docs import Embed, Options, Rerank, Reranker, SearchResult, Section, search
 from bakers.sales.db import RatingsGroup, SalesDB, SalesGroup
 from bakers.sales.period import Compare
 
@@ -84,9 +84,10 @@ class Deps:
     sales: SalesDB
     kitchen: Kitchen
     units: UnitTables
+    sparse: Sparse = bm25  # BM25 query vectors: Qdrant computes them, tests precompute
 
 
-def docs_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
+def docs_server(roles: dict[str, Role], deps: Deps, opts: Options) -> FastMCP:
     mcp = FastMCP("docs", mask_error_details=True)
 
     @mcp.tool
@@ -101,7 +102,16 @@ def docs_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
         `product` narrows to one recipe's product; an unknown one lists the valid names."""
         collections = [c for c in roles[current_identity().role].collections if c in DOMAINS]
         return search(
-            deps.qdrant, deps.embed, deps.rerank, collections, query, product, section, doc_type
+            deps.qdrant,
+            deps.embed,
+            deps.rerank,
+            collections,
+            query,
+            product,
+            section,
+            doc_type,
+            opts=opts,
+            sparse=deps.sparse,
         )
 
     return mcp
@@ -198,7 +208,7 @@ def secret_server(roles: dict[str, Role], deps: Deps) -> FastMCP:
 
 def build_app(cfg: Config, deps: Deps) -> Starlette:
     servers = {
-        "docs": docs_server(cfg.roles, deps),
+        "docs": docs_server(cfg.roles, deps, Options(hybrid=cfg.app.flags.hybrid)),
         "sales": sales_server(deps.sales),
         "kitchen": kitchen_server(deps.kitchen, deps.units),
         "secret": secret_server(cfg.roles, deps),

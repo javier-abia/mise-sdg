@@ -101,9 +101,12 @@ class UsersFile(_Strict):
 
 
 class Flags(_Strict):
-    """Efficiency switches (§11). The baseline is every flag off."""
+    """Switches (§6, §11). The baseline is every flag off."""
 
     answer_cache: bool = False
+    # search_docs: dense + BM25 fused with RRF (§6), else dense only. Also makes ingest
+    # write BM25 vectors. Off: the ablation (§13) found it doesn't help.
+    hybrid: bool = False
 
 
 class AppFile(_Strict):
