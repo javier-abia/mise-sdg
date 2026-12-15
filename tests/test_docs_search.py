@@ -96,11 +96,11 @@ def test_product_matches_case_insensitively(qdrant: QdrantClient) -> None:
     assert {h.product for h in out.hits} == {"Lemon Pie"}
 
 
-def test_product_list_stays_in_role_collections(qdrant: QdrantClient) -> None:
-    """The ModelRetry message must not reveal products from other collections."""
-    with pytest.raises(ToolError) as e:
-        search(qdrant, embed, Rerank(), ["hr"], "x", product="Lemon Pie")
-    assert "Lemon Pie" not in str(e.value).split("Valid products:")[1]
+def test_product_outside_role_searches_without_it(qdrant: QdrantClient) -> None:
+    """A role with no products (hr) naming one gets a plain search of its own
+    collections, not an error the model can't retry, nor other collections' products."""
+    out = search(qdrant, embed, Rerank(), ["hr"], "How do I make lemon pie?", "Lemon Pie")
+    assert {h.doc_id for h in out.hits} <= {"hr"}
 
 
 def test_keywords_add_section_filter(qdrant: QdrantClient) -> None:
