@@ -527,9 +527,14 @@ All config is validated at startup, so bad config fails fast.
 
    - v1 saw only a title for recipe and sales answers, so 11 right answers failed grounded (kitchen-08, kitchen-11, sales-01, …). It also counted the co-founder's persona-mandated recommendation as an unsupported fact, and an honest "no peanut butter row" (kitchen-10) as a refusal.
    - The two rows are different chat runs of the same prompts, so a few items moved with the assistant, not the judge (docs-07 better; sales-02, sales-10 worse).
-   - Left: the sales agent (no all-time period, no payment-method data, "brownies" not matched to "Brownie", 2025 revenue given as "overall"), asking back vs guessing on follow-ups (follow-04, adv-04), and small grounding slips (docs-02, docs-09, follow-01, kitchen-01, kitchen-07).
+   - Left: the sales agent (no all-time period, no payment-method data, "brownies" not matched to "Brownie", 2025 revenue given as "overall"), asking back vs guessing on follow-ups (follow-04; adv-04 fixed in #73: a role with no products searches without one and gets not found), and small grounding slips (docs-02, docs-09, follow-01, kitchen-01, kitchen-07).
 
 **Next steps (not run):** embedder comparison (bge-m3 vs Qwen3-Embedding-0.6B vs embeddinggemma-300m; bge-m3 already reaches 100% hit@3 on CPU), agents vs single agent in prompt tokens (`/tokenize`), the efficiency ladder, more LLM candidates.
+
+**Next steps for the eval (not run):** the judge and the agents vary from run to run by about ±4 items on dev, which is bigger than most single fixes.
+- Judge noise: the same answer can pass one run and fail the next. docs-14 is one case ("60°C to 20°C within 2 hours", word for word from file_035). kitchen-01 is another (baking time and utensils, which don't change with servings). Fix: re-judge failed items, or take a majority of 3.
+- Co-founder commentary: the persona asks for advice, and the model sometimes turns that into made-up facts. In sales-10 it said "consistent performance throughout the year" from yearly totals. In kitchen-11 it said "no allergen concerns, as the recipe contains gluten, milk and eggs". Fix: one rule in the assistant prompt, "advice yes, no trends, safety or quality claims the tools didn't return", measured over 2–3 runs.
+- Report each prompt or fix as the average of 2–3 runs, not one.
 
 ---
 
