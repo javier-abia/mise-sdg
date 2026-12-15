@@ -205,6 +205,8 @@ Don't rely on the `file_0NN` naming pattern (`file_29.docx` breaks it).
 - **Read-only tools:** `get_outline`, `read_section` (≤400 tokens), `find_similar`, `check_ingredients` (share of the ingredients found in the 028/036 food list).
 - **Output:** `{domain, include, flags[], reason, confidence}`. The flags are `non_food`, `off_topic`, `confidential`, `injection`, `pii`, `duplicate`, `conflicting_versions`, `llm_boilerplate` and `parse_failure`.
 - **Rules and the agent always both run.** Any exclusion or flag from either one stands, disagreements are highlighted, and a human approves the result.
+- **Implementation** (`bakers.ingest.agent`): the tools run in-process on the parsed text (`check_ingredients` is the rules' own food-share check). When both include a file but disagree on the domain, the domain fewer roles can read wins (strategy < hr/bakery < general), so a merge never widens access. The secret file is never shown to the agent: the rules mark it first.
+- **Experiment:** `bakers eval labelling [--no-agent]` scores rules, agent and combined against `config/manifest.yaml` (label accuracy, trap recall, flags found) and logs each disagreement. The rules score 100/100/100: gold was reviewed against them, so the agent's value shows in what it adds, not in the rules' row.
 
 ---
 

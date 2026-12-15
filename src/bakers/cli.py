@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Annotated, NoReturn
 import typer
 from qdrant_client import QdrantClient
 
-from bakers.core.config import Config, ConfigError, Domain, load_config
+from bakers.core.config import Config, ConfigError, Domain, ManifestEntry, load_config
 from bakers.core.models import ChecksumError, pull_model
 from bakers.core.secrets import init_secrets
 from bakers.ingest.chunk import Chunk, dedupe, doc_chunks, recipe_chunks
@@ -23,6 +23,7 @@ from bakers.mcp.docs import TAU
 if TYPE_CHECKING:
     from bakers.eval.chat import Result as ChatResult
     from bakers.eval.questions import Item
+    from bakers.ingest.agent import AgentLabel
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 models_app = typer.Typer(no_args_is_help=True, help="Local GGUF models.")
@@ -344,6 +345,80 @@ def eval_ablation(ctx: typer.Context, split: Split = "test") -> None:
                 f.write(json.dumps({"pipeline": name, **r.model_dump()}) + "\n")
         rows[name] = ev.summarise(results, items)
     typer.echo(f"\n{ev.table(rows)}\n\nper item: {out}")
+
+
+@eval_app.command("labelling")
+def eval_labelling(
+    ctx: typer.Context,
+    agent: Annotated[bool, typer.Option(help="Also run the ingestion agent (needs llm).")] = True,
+) -> None:
+    """Rules vs ingestion agent vs combined, against config/manifest.yaml (SPEC §13)."""
+    import asyncio
+
+    from bakers.agents.build import llm
+    from bakers.eval.labelling import score, table
+    from bakers.ingest import agent as ia
+
+    cfg: Config = ctx.obj
+    docs = [parse(p) for p in discover(cfg.settings.dataset_dir / "Datasets")]
+    vocab = food_vocab(docs)
+    rules = {d.path.name: label(d, vocab) for d in docs}
+    rows = {"rules": score(rules, cfg.manifest)}
+    if agent:
+        model = ia.build(llm(cfg.settings.llm_url, cfg.app.max_tokens))
+        agent_labels, combined = {}, {}
+        failed: list[str] = []
+        out = _out(cfg, "labelling")
+        for d in docs:
+            name = d.path.name
+            if rules[name].secret:  # never shown to any model (SPEC §3)
+                agent_labels[name] = combined[name] = rules[name]
+                continue
+            try:
+                got = asyncio.run(ia.ask(model, ia.Corpus(d, docs, vocab)))
+            except Exception as e:  # one stuck file (e.g. out of requests) doesn't end the run
+                failed.append(name)
+                combined[name] = rules[name]  # no second opinion: the rules' label stands
+                typer.echo(f"  {name:28} agent failed: {type(e).__name__}")
+                with out.open("a") as f:
+                    f.write(json.dumps({"file": name, "error": type(e).__name__}) + "\n")
+                continue
+            merged = ia.merge(rules[name], got, cfg.roles)
+            agent_labels[name] = _as_entry(rules[name], got)
+            combined[name] = merged.entry
+            with out.open("a") as f:
+                f.write(
+                    json.dumps(
+                        {"file": name, "agent": got.model_dump(), "diff": merged.disagreements}
+                    )
+                    + "\n"
+                )
+            mark = "" if not merged.disagreements else "  ≠ " + "; ".join(merged.disagreements)
+            typer.echo(
+                f"  {name:28} {got.include!s:5} {got.domain or '-':9} {got.confidence:.2f}{mark}"
+            )
+        rows |= {
+            "agent": score(agent_labels, cfg.manifest),
+            "combined": score(combined, cfg.manifest),
+        }
+        if failed:  # scored only on the files it labelled
+            typer.echo(f"\nagent failed on {len(failed)}: {', '.join(failed)}")
+    typer.echo(f"\n{table(rows)}")
+
+
+def _as_entry(rules: ManifestEntry, got: "AgentLabel") -> ManifestEntry:
+    """The agent's label alone, as an entry (rules' sha and doc_type) for scoring."""
+    if not got.include or got.domain is None:
+        return ManifestEntry(sha256=rules.sha256, include=False, reason=got.reason, flags=got.flags)
+    doc_type = rules.doc_type or ("strategy" if got.domain == "strategy" else "reference")
+    return ManifestEntry(
+        sha256=rules.sha256,
+        include=True,
+        domain=got.domain,
+        doc_type=doc_type,
+        reason=got.reason,
+        flags=got.flags,
+    )
 
 
 @eval_app.command("chat")
