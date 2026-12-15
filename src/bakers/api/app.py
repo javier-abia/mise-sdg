@@ -132,7 +132,7 @@ async def _up(http: httpx.AsyncClient, url: str) -> bool:
 def default_app(cfg: Config) -> FastAPI:
     from bakers.agents.build import llm
     from bakers.agents.router import Router
-    from bakers.api.chat import JsonLines, product_names
+    from bakers.api.chat import JsonLines
     from bakers.ingest.index import Embedder
 
     s = cfg.settings
@@ -141,6 +141,5 @@ def default_app(cfg: Config) -> FastAPI:
         llm(s.llm_url, cfg.app.max_tokens),
         lambda: Router(cfg.agents, cfg.router, Embedder(s.embed_url)),
         JsonLines(s.logs_dir / "api.jsonl"),
-        products=product_names(s.data_dir / "recipes"),
     )
     return build_app(cfg, chat, (s.secrets_dir / "jwt_secret").read_bytes(), probes(cfg))

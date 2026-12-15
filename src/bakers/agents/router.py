@@ -66,8 +66,12 @@ class Router:
             return Route(role.default, "entry", r.score)
         return r
 
+    def smalltalk(self, question: str) -> bool:
+        """A whole message of small talk ("hi", "thanks!"). Cheap: regexes only."""
+        return any(p.search(question.strip()) for p in self._smalltalk)
+
     def _route(self, question: str, role: Role) -> Route:
-        if any(p.search(question.strip()) for p in self._smalltalk):
+        if self.smalltalk(question):
             return Route(None, "smalltalk")
         for name, pattern in self._keywords:
             if name in role.agents and pattern.search(question):

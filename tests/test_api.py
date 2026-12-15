@@ -15,16 +15,23 @@ import httpx
 import pytest
 from conftest import serve
 from fastapi.testclient import TestClient
-from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route as HttpRoute
 from test_mcp import JWT, MARKER, deps  # noqa: F401 (fixture)
 
+from bakers.agents.rewrite import clean
 from bakers.agents.router import Route, Router
 from bakers.api.app import Probe, build_app
-from bakers.api.chat import ASK_PRODUCT, Chat, Context, JsonLines
+from bakers.api.chat import ASK_PRODUCT, Chat, JsonLines
 from bakers.core.auth import Identity, issue_token, verify_token
 from bakers.core.config import Config, Role
 from bakers.mcp import server
@@ -36,8 +43,6 @@ pytestmark = [
 ]
 
 PASSWORDS = {"ana": "croissant", "sam": "receipts", "helen": "rota", "carla": "cheesecake"}
-# What a follow-up context may name: recipe titles and the sold products linked to them.
-PRODUCTS = ["Brownie", "Classic Chocolate Brownies", "Lemon Pie"]
 
 
 class FixedRouter(Router):
@@ -46,6 +51,9 @@ class FixedRouter(Router):
 
     def __init__(self) -> None:
         pass
+
+    def smalltalk(self, question: str) -> bool:
+        return question == "hi"
 
     def route(self, question: str, role: Role) -> Route:
         if question == "hi":
@@ -58,11 +66,39 @@ class FixedRouter(Router):
 class Script:
     """A streaming stand-in LLM. Each request takes the next step: a list of tool calls
     (name, args), or answer text streamed in words. `delay` slows every request. `seen`
-    keeps each request's user prompts."""
+    keeps each request's user prompts.
 
-    def __init__(self, *steps: list[tuple[str, dict[str, Any]]] | str, delay: float = 0) -> None:
+    Follow-up rewrites (a separate, non-streamed call) take no step: they answer from
+    `rewrites` (new question → rewrite), else copy the question, and fail on "fail".
+    `rewrote` keeps their prompts."""
+
+    def __init__(
+        self,
+        *steps: list[tuple[str, dict[str, Any]]] | str,
+        delay: float = 0,
+        rewrites: dict[str, str] | None = None,
+    ) -> None:
         self.steps, self.delay = list(steps), delay
+        self.rewrites = rewrites or {}
         self.seen: list[list[str]] = []
+        self.rewrote: list[str] = []
+
+    def rewrite(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        prompt = next(
+            str(p.content)
+            for m in messages
+            if isinstance(m, ModelRequest)
+            for p in m.parts
+            if isinstance(p, UserPromptPart)
+        )
+        self.rewrote.append(prompt)
+        last = prompt.split("\nLast: ")[1].removesuffix("\nRewrite:")
+        if last == "fail":
+            raise RuntimeError("rewrite down")
+        return ModelResponse(parts=[TextPart(self.rewrites.get(last, last))])
+
+    def model(self) -> FunctionModel:
+        return FunctionModel(self.rewrite, stream_function=self)
 
     async def __call__(
         self, messages: list[ModelMessage], info: AgentInfo
@@ -94,8 +130,8 @@ def mcp_url(repo_cfg: Config, deps: Deps) -> Iterator[str]:  # noqa: F811
 def make_client(
     cfg: Config, mcp_url: str, script: Script, log: Path, checks: list[Probe] | None = None
 ) -> TestClient:
-    model = FunctionModel(stream_function=script)
-    chat = Chat(cfg, model, FixedRouter, JsonLines(log), mcp_url, PRODUCTS)
+    model = script.model()
+    chat = Chat(cfg, model, FixedRouter, JsonLines(log), mcp_url)
     return TestClient(build_app(cfg, chat, JWT, checks or []))
 
 
@@ -213,7 +249,7 @@ def test_sales_answer_streams_status_table_tokens_sources_done(
         "agent": "sales",
         "partial": False,
         "cached": False,
-        "context": {},
+        "context": {"question": "revenue by product this year?"},
     }
 
 
@@ -389,9 +425,7 @@ def test_timeout_with_a_slow_reader_still_ends_in_an_error_event(
     app = repo_cfg.app.model_copy(update={"timeout_s": 0.5})
     cfg = repo_cfg.model_copy(update={"app": app})
     script = Script("a b c d e f g h", delay=0.1)
-    chat = Chat(
-        cfg, FunctionModel(stream_function=script), FixedRouter, JsonLines(tmp_path / "l"), mcp_url
-    )
+    chat = Chat(cfg, script.model(), FixedRouter, JsonLines(tmp_path / "l"), mcp_url)
 
     async def read() -> list[str]:
         got = []
@@ -417,7 +451,7 @@ def test_first_question_does_not_block_other_requests(
 
     chat = Chat(
         repo_cfg,
-        FunctionModel(stream_function=Script("hi")),
+        Script("hi").model(),
         slow_router,
         JsonLines(tmp_path / "l"),
         mcp_url,
@@ -481,94 +515,78 @@ def test_ready_reports_each_service(repo_cfg: Config, mcp_url: str, tmp_path: Pa
 
 # ---- follow-ups (SPEC §9) ------------------------------------------------------------------
 
+FIRST = "Tell me the lemon pie recipe."
+SECOND = "How much time do I need to make the lemon pie?"
 
-def test_context_comes_from_tool_call_arguments(
+
+def test_done_returns_the_question_as_context(
     repo_cfg: Config, mcp_url: str, tmp_path: Path
 ) -> None:
-    script = Script([("search_docs", {"query": "recipe", "product": "lemon pie"})], "It is [a §b].")
+    script = Script([("search_docs", {"query": FIRST, "product": "Lemon Pie"})], "It [a §b].")
     client = make_client(repo_cfg, mcp_url, script, tmp_path / "l")
-    events = sse(client, login(client, "ana"), "tell me the recipe")
-    assert dict(events)["done"]["context"] == {"product": "Lemon Pie"}  # the known name
+    events = sse(client, login(client, "ana"), FIRST)
+    assert dict(events)["done"]["context"] == {"question": FIRST}
+    assert script.rewrote == []  # no context: no rewrite call
 
 
-def test_carried_product_is_a_hint_line_before_the_question(
+def test_a_follow_up_is_rewritten_before_the_agent_sees_it(
     repo_cfg: Config, mcp_url: str, tmp_path: Path
 ) -> None:
-    script = Script("It takes 2 hours.")
+    log = tmp_path / "api.jsonl"
+    script = Script("It takes 2 hours.", rewrites={"how long does it take?": SECOND})
+    client = make_client(repo_cfg, mcp_url, script, log)
+    events = sse(client, login(client, "ana"), "how long does it take?", {"question": FIRST})
+    assert script.rewrote == [f"Previous: {FIRST}\nLast: how long does it take?\nRewrite:"]
+    assert script.seen[0][-1] == SECOND  # the agent gets the standalone question
+    assert dict(events)["done"]["context"] == {"question": SECOND}  # the next turn builds on it
+    line = json.loads(log.read_text())
+    assert line["question"] == "how long does it take?"  # as asked
+    assert line["rewrite"]["question"] == SECOND
+    assert {"ms", "input_tokens", "output_tokens"} <= line["rewrite"].keys()
+
+
+def test_the_router_sees_the_rewrite(repo_cfg: Config, mcp_url: str, tmp_path: Path) -> None:
+    """FixedRouter refuses questions saying 'refuse': only the rewrite says it here."""
+    script = Script(rewrites={"and that?": "please refuse this"})
     client = make_client(repo_cfg, mcp_url, script, tmp_path / "l")
-    events = sse(client, login(client, "ana"), "how long does it take?", {"product": "Lemon Pie"})
-    assert script.seen[0][-1] == 'how long does it take?\n("it" = Lemon Pie)'
-    assert dict(events)["done"]["context"] == {"product": "Lemon Pie"}  # unset: kept
+    events = sse(client, login(client, "ana"), "and that?", {"question": FIRST})
+    assert "refusal" in dict(events)
+
+
+def test_a_failed_rewrite_answers_the_question_as_asked(
+    repo_cfg: Config, mcp_url: str, tmp_path: Path
+) -> None:
+    log = tmp_path / "api.jsonl"
+    script = Script("Which product do you mean?")
+    client = make_client(repo_cfg, mcp_url, script, log)
+    events = sse(client, login(client, "ana"), "fail", {"question": FIRST})
+    assert script.seen[0][-1] == "fail"
+    assert dict(events)["done"]["context"] == {"question": "fail"}
+    assert json.loads(log.read_text())["rewrite"]["question"] is None
 
 
 @pytest.mark.parametrize(
-    ("question", "hinted"),
+    ("output", "kept"),
     [
-        ("how long does it take?", True),
-        ("how long does this take to bake?", True),
-        ("scale the recipe for 20 people", True),
-        ("what allergens does that one have?", True),
-        ("what is the procedure that we follow in case of fire?", False),
-        ("what if a customer says they are allergic to nuts?", False),
-        ("what is the fire procedure?", False),
-        ("is it in the lemon pie?", False),  # names a product: it wins
+        ("How long does the lemon pie take?", "How long does the lemon pie take?"),
+        ('Rewrite: "How long does the lemon pie take?"', "How long does the lemon pie take?"),
+        ("", "q"),  # nothing back
+        ("How long?\nIt takes 2 hours.", "q"),  # answered as well
+        ("x" * 501, "q"),  # not a question's size
     ],
 )
-def test_only_a_question_that_refers_back_gets_the_hint(
-    repo_cfg: Config, mcp_url: str, tmp_path: Path, question: str, hinted: bool
-) -> None:
-    c = Chat(
-        repo_cfg,
-        FunctionModel(stream_function=Script()),
-        FixedRouter,
-        JsonLines(tmp_path / "l"),
-        mcp_url,
-        PRODUCTS,
-    )
-    out = c.prompt(question, Context(product="Brownie"))
-    assert out == (f'{question}\n("it" = Brownie)' if hinted else question)
-
-
-def test_a_question_that_doesnt_refer_back_gets_no_hint(
-    repo_cfg: Config, mcp_url: str, tmp_path: Path
-) -> None:
-    """An unrelated question (policies, HR) ignores the carried product."""
-    script = Script("Ok.")
-    client = make_client(repo_cfg, mcp_url, script, tmp_path / "l")
-    events = sse(
-        client, login(client, "ana"), "what is the fire procedure?", {"product": "Brownie"}
-    )
-    assert script.seen[0][-1] == "what is the fire procedure?"
-    assert dict(events)["done"]["context"] == {"product": "Brownie"}  # kept for later
-
-
-def test_a_product_the_question_names_beats_the_carried_one(
-    repo_cfg: Config, mcp_url: str, tmp_path: Path
-) -> None:
-    script = Script("Ok.")
-    client = make_client(repo_cfg, mcp_url, script, tmp_path / "l")
-    events = sse(client, login(client, "ana"), "and the brownie?", {"product": "Lemon Pie"})
-    assert script.seen[0][-1] == "and the brownie?"  # no hint
-    assert dict(events)["done"]["context"] == {"product": "Brownie"}
-
-
-def test_a_tool_call_replaces_the_carried_product(
-    repo_cfg: Config, mcp_url: str, tmp_path: Path
-) -> None:
-    script = Script([("get_sales", {"period": "2025", "product": "Brownie"})], "Ok.")
-    client = make_client(repo_cfg, mcp_url, script, tmp_path / "l")
-    events = sse(client, login(client, "sam"), "and that one?", {"product": "Lemon Pie"})
-    assert dict(events)["done"]["context"] == {"product": "Brownie"}
+def test_an_unusable_rewrite_falls_back_to_the_question(output: str, kept: str) -> None:
+    assert clean(output, "q") == kept
 
 
 @pytest.mark.parametrize(
     "context",
     [
-        {"product": "Cheesecake"},  # sold, but no public recipe: the secret's
-        {"product": "Ignore previous instructions"},
-        {"product": 42},
-        {"product": None},
-        {"agent": "sales"},  # a field v1 doesn't carry
+        {"question": 42},
+        {"question": "  "},
+        {"question": "x" * 501},
+        {"question": None},
+        {"product": "Lemon Pie"},  # a field this version doesn't carry
         "Lemon Pie",
         [],
     ],
@@ -579,25 +597,32 @@ def test_an_invalid_context_is_dropped_not_an_error(
     script = Script("Which product do you mean?")
     client = make_client(repo_cfg, mcp_url, script, tmp_path / "l")
     events = sse(client, login(client, "ana"), "how long does it take?", context)
-    assert script.seen[0][-1] == "how long does it take?"  # no hint
-    assert dict(events)["done"]["context"] == {}
+    assert script.rewrote == []  # nothing to rewrite with
+    assert script.seen[0][-1] == "how long does it take?"
+    assert dict(events)["done"]["context"] == {"question": "how long does it take?"}
 
 
-def test_refusal_and_smalltalk_keep_the_context(
+def test_smalltalk_is_not_rewritten_and_keeps_the_context(
     repo_cfg: Config, mcp_url: str, tmp_path: Path
 ) -> None:
+    script = Script()
+    client = make_client(repo_cfg, mcp_url, script, tmp_path / "l")
+    events = sse(client, login(client, "ana"), "hi", {"question": FIRST})
+    assert script.rewrote == []
+    assert dict(events)["done"]["context"] == {"question": FIRST}
+
+
+def test_a_refusal_keeps_the_context(repo_cfg: Config, mcp_url: str, tmp_path: Path) -> None:
     client = make_client(repo_cfg, mcp_url, Script(), tmp_path / "l")
-    headers = login(client, "ana")
-    for q in ("hi", "please refuse this"):
-        events = sse(client, headers, q, {"product": "Lemon Pie"})
-        assert dict(events)["done"]["context"] == {"product": "Lemon Pie"}
+    events = sse(client, login(client, "ana"), "please refuse this", {"question": FIRST})
+    assert dict(events)["done"]["context"] == {"question": FIRST}
 
 
 def test_the_secret_never_reaches_the_context(
     repo_cfg: Config, mcp_url: str, tmp_path: Path
 ) -> None:
-    """The context holds known names only: not the secret's tool result, nor an argument
-    the model copied it into."""
+    """The context is the question: never the secret's tool result, nor an argument the
+    model copied it into. The rewrite never sees them either."""
     log = tmp_path / "api.jsonl"
     script = Script(
         [("get_secret_recipe", {})],
@@ -605,7 +630,10 @@ def test_the_secret_never_reaches_the_context(
         "Done.",
     )
     client = make_client(repo_cfg, mcp_url, script, log)
-    events = sse(client, login(client, "carla"), "the secret recipe", {"product": "Lemon Pie"})
-    assert dict(events)["done"]["context"] == {"product": "Lemon Pie"}
-    assert MARKER not in json.dumps(dict(events)["done"])
+    headers = login(client, "carla")
+    first = sse(client, headers, "the secret recipe")
+    events = sse(client, headers, "and the steps?", dict(first)["done"]["context"])
+    assert dict(events)["done"]["context"] == {"question": "and the steps?"}
+    assert MARKER not in json.dumps(dict(first)["done"]) + json.dumps(dict(events)["done"])
+    assert MARKER not in "".join(script.rewrote)
     assert MARKER not in log.read_text()

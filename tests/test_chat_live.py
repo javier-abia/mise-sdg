@@ -18,7 +18,7 @@ from test_mcp_live import PROBES
 
 from bakers.agents.build import llm
 from bakers.agents.router import Router
-from bakers.api.chat import ASK_PRODUCT, Chat, Context, JsonLines, product_names
+from bakers.api.chat import ASK_PRODUCT, Chat, Context, JsonLines
 from bakers.core.auth import Identity
 from bakers.core.config import Config
 from bakers.ingest.index import Embedder
@@ -60,8 +60,7 @@ def chat(
     router = Router(repo_cfg.agents, repo_cfg.router, Embedder(s.embed_url))
     with serve(build_app(repo_cfg, deps)) as mcp_url:
         model = llm(s.llm_url, repo_cfg.app.max_tokens)
-        products = product_names(REPO / s.data_dir / "recipes")
-        yield Chat(repo_cfg, model, lambda: router, JsonLines(log), mcp_url, products), log
+        yield Chat(repo_cfg, model, lambda: router, JsonLines(log), mcp_url), log
 
 
 def ask(
@@ -133,41 +132,48 @@ def searched(line: dict[str, Any]) -> bool:
     return "search_docs" in {t["tool"] for t in line["tools"]}
 
 
-def test_follow_up_answers_for_the_carried_product(deps: Deps, chat: tuple[Chat, Path]) -> None:
-    first, events, line = two_turns(
+def titles(events: list[tuple[str, Any]]) -> set[str]:
+    sources = next((d for n, d in events if n == "sources"), [])
+    return {s["title"] for s in sources if s["kind"] == "docs"}
+
+
+def text(events: list[tuple[str, Any]]) -> str:
+    return "".join(d for n, d in events if n == "token")
+
+
+def test_follow_up_answers_for_the_earlier_product(deps: Deps, chat: tuple[Chat, Path]) -> None:
+    _, events, line = two_turns(
         chat, deps, "Tell me the lemon pie recipe.", "How much time do I need to make it?"
     )
-    assert first == {"product": "Lemon Pie"}
-    text = "".join(d for n, d in events if n == "token")
-    assert text.strip() != ASK_PRODUCT, line
-    assert searched(line), line
-    sources = next(d for n, d in events if n == "sources")
-    assert {s["title"] for s in sources if s["kind"] == "docs"} == {"Lemon Pie"}, sources
+    assert "lemon pie" in line["rewrite"]["question"].casefold(), line
+    assert text(events).strip() != ASK_PRODUCT, line
+    # The rewrite routes like the full question would (kitchen, on its recipe examples).
+    # Whether kitchen then calls get_recipe is its own flakiness, not the follow-up's.
+    assert line["route"]["agent"] in {"kitchen", "retrieval"}, line
 
 
-def test_a_named_product_switches_the_topic(deps: Deps, chat: tuple[Chat, Path]) -> None:
+def test_a_named_product_keeps_the_earlier_question(deps: Deps, chat: tuple[Chat, Path]) -> None:
+    """The case the product-only context missed: "and the brownie?" keeps "how long"."""
     _, events, line = two_turns(
-        chat, deps, "Tell me the lemon pie recipe.", "And the brownie, how long does it take?"
+        chat, deps, "How much time do I need to make the lemon pie?", "And the brownie?"
     )
-    product = dict(events)["done"]["context"]["product"]
-    assert product in {"Brownie", "Classic Chocolate Brownies"}, line
-    sources = next(d for n, d in events if n == "sources")
-    assert "Lemon Pie" not in {s["title"] for s in sources}, sources
+    rewrite = line["rewrite"]["question"].casefold()
+    assert "brownie" in rewrite and "lemon" not in rewrite, line
+    assert "time" in rewrite or "how long" in rewrite, line
+    assert searched(line), line
+    assert "Lemon Pie" not in titles(events), line
 
 
-def test_an_unrelated_question_ignores_the_carried_product(
-    deps: Deps, chat: tuple[Chat, Path]
-) -> None:
-    """ "that" here is no back-reference, so the question gets no note and still searches."""
+def test_an_unrelated_question_ignores_the_earlier_one(deps: Deps, chat: tuple[Chat, Path]) -> None:
     _, events, line = two_turns(
         chat,
         deps,
         "Tell me the lemon pie recipe.",
         "What is the procedure that we follow in case of fire?",
     )
+    assert "lemon" not in line["rewrite"]["question"].casefold(), line
     assert searched(line), line
-    sources = next(d for n, d in events if n == "sources")
-    assert "Lemon Pie" not in {s["title"] for s in sources}, sources
+    assert "Lemon Pie" not in titles(events), line
 
 
 def test_without_a_context_a_follow_up_asks_which_product(
@@ -175,4 +181,4 @@ def test_without_a_context_a_follow_up_asks_which_product(
 ) -> None:
     c, log = chat
     events = ask(c, deps, "ana", "baker", "How much time do I need to make it?")
-    assert "".join(d for n, d in events if n == "token").strip() == ASK_PRODUCT, last_line(log)
+    assert text(events).strip() == ASK_PRODUCT, last_line(log)

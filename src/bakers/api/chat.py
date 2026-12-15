@@ -10,11 +10,12 @@
       ▼
     sources, [not_found], done            (error on timeout or failure)
 
-Follow-ups (SPEC §9): the client sends back the `context` from the last `done`. A known
-product in it becomes a note after a question that says "it", "this", "the recipe"… and names
-no product itself, and `done` returns the product of this turn's tool calls, else the one the
-question names, else the old one.
-Only names from the known list ever get in, so tool results (the secret) never do.
+Follow-ups (SPEC §9): the client sends back the `context` from the last `done`, which holds
+the last question as it was answered. With one, the new question is first rewritten to stand
+alone ("and the brownie?" → "How much time do I need to make the brownie?"); the router and
+the agent see only the rewrite, and `done` returns it as the next context. The context only
+ever holds the user's own questions (or a rewrite of them), never answers or tool results,
+so the secret never gets in.
 
 The agent run is a task feeding a queue, so tokens leave as they are generated, and a client
 that goes away cancels the run. Each question writes one JSON line to `logs/api.jsonl`:
@@ -29,16 +30,14 @@ ends; in live runs on Qwen3-4B-Instruct the model has not written such text.
 import asyncio
 import json
 import logging
-import re
 import threading
 import time
-from collections.abc import AsyncIterable, AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, field_validator
 from pydantic_ai import RunContext
 from pydantic_ai.messages import (
@@ -54,12 +53,12 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import Model
 
 from bakers.agents.build import Answer, Turn, build_agents, run
+from bakers.agents.rewrite import MAX_QUESTION, Rewriter
 from bakers.agents.router import Router
 from bakers.api.render import Source, artifact, sources, status
 from bakers.core.auth import Identity
 from bakers.core.config import Config
-from bakers.kitchen.recipes import NO_RECIPE, load_recipes
-from bakers.mcp.docs import mentioned_product, resolve_product
+from bakers.kitchen.recipes import NO_RECIPE
 
 log = logging.getLogger(__name__)
 
@@ -67,38 +66,25 @@ TIMEOUT_MESSAGE = "The answer took too long. Try again, or ask a narrower questi
 ERROR_MESSAGE = "Something went wrong while answering. Try again."
 RECIPE_LOOKUPS = {"get_recipe", "scale_recipe"}
 # The retrieval prompt's reply to a question that names no product ("how long does it
-# take?") when there is no carried product either: nothing to search for yet.
+# take?") that the rewrite couldn't complete either: nothing to search for yet.
 ASK_PRODUCT = "Which product do you mean?"
-# A question that may point at an earlier one ("how long does it take?", "scale the recipe").
-# Only these get the carried product as a hint: a 4B model handed it with "what is the fire
-# procedure?" too often filters by it or skips the search. No bare "that" or "they": they
-# are mostly relative pronouns and people ("the procedure that we follow").
-REFERS_BACK = re.compile(
-    r"\b(it|its|this|these|those|them)\b|\b(that|the) (recipe|one|dish|product)s?\b",
-    re.IGNORECASE,
-)
 
 
 class Context(BaseModel):
-    """What a follow-up may refer to (SPEC §9). Names only, never tool results."""
+    """What a follow-up may refer to (SPEC §9): the last question, standalone. Only the
+    user's own words, never answers or tool results."""
 
     model_config = {"extra": "ignore"}  # a field this version doesn't know is dropped
 
-    product: str | None = None
+    question: str | None = None
 
-    @field_validator("product", mode="before")
+    @field_validator("question", mode="before")
     @classmethod
-    def _drop_non_text(cls, v: object) -> str | None:
-        return v if isinstance(v, str) else None  # dropped, not a 422 (SPEC §9)
-
-
-def product_names(recipes_dir: Path) -> list[str]:
-    """Recipe titles and the sold product names linked to them: what `context.product` may
-    hold. The secret recipe is never in `recipes_dir`."""
-    recipes = load_recipes(recipes_dir).values()
-    return sorted(
-        {r.product for r in recipes} | {r.sold_product for r in recipes if r.sold_product}
-    )
+    def _drop_bad(cls, v: object) -> str | None:
+        # Dropped, not a 422 (SPEC §9). Too long can't be a question the API answered.
+        if not isinstance(v, str) or not 0 < len(v := v.strip()) <= MAX_QUESTION:
+            return None
+        return v
 
 
 @dataclass(frozen=True)
@@ -119,7 +105,6 @@ class _Run:
     sources: list[Source] = field(default_factory=list)
     searches: list[str] = field(default_factory=list)  # search_docs statuses, in order
     recipe_missed: bool = False  # get/scale_recipe named a recipe that doesn't exist
-    products: list[str] = field(default_factory=list)  # `product` args, in order, unchecked
 
     def ms(self, at: float | None = None) -> int:
         """Milliseconds since the question arrived, until `at` (default: now)."""
@@ -154,10 +139,9 @@ class Chat:
         router: Callable[[], Router],
         logs: JsonLines,
         mcp_url: str | None = None,
-        products: Sequence[str] = (),
     ) -> None:
         self.cfg, self.logs = cfg, logs
-        self.products = list(products)
+        self.rewriter = Rewriter(model, cfg.rewrite.prompt, cfg.rewrite.max_tokens)
         self._make_router, self._router = router, None
         self._router_lock = threading.Lock()
         self._agents = {
@@ -171,30 +155,11 @@ class Chat:
                 self._router = self._make_router()
             return self._router
 
-    def known(self, name: str | None) -> str | None:
-        """`name` as a known product, or None. Matched like `search_docs` matches it."""
-        try:
-            return resolve_product(name, self.products) if name else None
-        except ToolError:
-            return None
-
-    def prompt(self, question: str, ctx: Context) -> str:
-        """The question, plus a note naming the carried product if it may refer back to it.
-        A product the question names wins (SPEC §6), so then there is no note. The note goes
-        after the question, so the system prompt prefix still hits the cache."""
-        if (
-            ctx.product is None
-            or not REFERS_BACK.search(question)
-            or mentioned_product(question, self.products)
-        ):
-            return question
-        return f'{question}\n("it" = {ctx.product})'
-
     async def stream(
         self, question: str, who: Identity, token: str, context: Context | None = None
     ) -> AsyncIterator[Event]:
         r = _Run()
-        ctx = Context(product=self.known(context.product if context else None))
+        ctx = context or Context()
         record: dict[str, Any] = {
             "ts": datetime.now(UTC).isoformat(),
             "user": who.user,
@@ -220,6 +185,23 @@ class Chat:
             record.setdefault("outcome", "cancelled")  # the client left mid-answer
             self.logs.write(record)
 
+    async def _rewrite(self, previous: str, question: str, record: dict[str, Any]) -> str:
+        """`question` made standalone with `previous`, or as asked if the call fails."""
+        t = time.perf_counter()
+        try:
+            rw = await self.rewriter(previous, question)
+        except Exception:
+            log.warning("rewrite failed; answering the question as asked", exc_info=True)
+            record["rewrite"] = {"question": None, "ms": round(1000 * (time.perf_counter() - t))}
+            return question
+        record["rewrite"] = {
+            "question": rw.question,  # the user's words, rephrased: no tool output
+            "ms": round(1000 * (time.perf_counter() - t)),
+            "input_tokens": rw.usage.input_tokens,
+            "output_tokens": rw.usage.output_tokens,
+        }
+        return rw.question
+
     async def _answer(
         self,
         question: str,
@@ -232,10 +214,14 @@ class Chat:
     ) -> AsyncIterator[Event]:
         loop = asyncio.get_running_loop()
         role = self.cfg.roles[who.role]
-        routing = asyncio.to_thread(lambda: self.router().route(question, role))
+        router = await asyncio.wait_for(asyncio.to_thread(self.router), deadline - loop.time())
+        if ctx.question and not router.smalltalk(question):
+            question = await asyncio.wait_for(
+                self._rewrite(ctx.question, question, record), deadline - loop.time()
+            )
+        routing = asyncio.to_thread(router.route, question, role)
         route = await asyncio.wait_for(routing, deadline - loop.time())
         record["route"] = {"agent": route.agent, "reason": route.reason, "score": route.score}
-        record["context"] = ctx.product  # a known name, never a tool result
         kept = ctx.model_dump(exclude_none=True)  # no agent ran: the context stays as it was
         if route.reason == "smalltalk":
             record |= {"outcome": "smalltalk", "requests": 0}
@@ -262,7 +248,7 @@ class Chat:
                 answer = await run(
                     self._agents[who.role],
                     entry,
-                    self.prompt(question, ctx),
+                    question,
                     token,
                     role.persona,
                     self.cfg.app.max_llm_requests,
@@ -298,13 +284,9 @@ class Chat:
             yield Event("sources", [s.model_dump(exclude_none=True) for s in r.sources])
         if found_nothing:
             yield Event("not_found", {})
-        # The last product a tool was called with this turn, else one the question names
-        # (the model may filter without it), else the one carried in.
-        named = (p for name in reversed(r.products) if (p := self.known(name)))
-        mentioned = mentioned_product(question, self.products)
-        out = Context(product=next(named, None) or mentioned or ctx.product)
+        # The question as answered: what the next follow-up refers back to.
+        out = Context(question=question)
         record |= {
-            "context": out.product,
             "outcome": "not_found" if found_nothing else "answer",
             "agent": answer.agent,
             "partial": answer.partial,
@@ -336,17 +318,14 @@ def _translate(depth: int, e: AgentStreamEvent, r: _Run) -> list[Event]:
                 r.first_token = time.perf_counter()
             return [Event("token", text)]
         case FunctionToolCallEvent(part=call):
-            args = call.args_as_dict()
             r.tools.append(
                 {
                     "tool": call.tool_name,
                     "depth": depth,
-                    "args": sorted(args),  # names only: values may quote the secret
+                    "args": sorted(call.args_as_dict()),  # names only: values may quote the secret
                     "at_ms": r.ms(),
                 }
             )
-            if isinstance(product := args.get("product"), str):
-                r.products.append(product)
             return [Event("status", {"message": status(call.tool_name)})]
         case FunctionToolResultEvent(part=ToolReturnPart(tool_name=tool, content=dict() as result)):
             if tool == "search_docs":
