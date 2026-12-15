@@ -17,7 +17,7 @@ This file says **what to build**. The full reasoning, the discarded options and 
 - Quality and speed are measured, not just claimed: an eval set, ablations and a benchmark table.
 
 **Non-goals**
-- Full multi-turn memory (EXT-01), scheduled ingestion (EXT-02), monitoring (EXT-06) and voice. These are extensions, added only after the core works. Follow-ups get a small carried context instead of the chat history (§9).
+- Full multi-turn memory (EXT-01), scheduled ingestion (EXT-02), monitoring (EXT-06) and voice. These are extensions, added only after the core works. Follow-ups are rewritten to stand alone from the last question instead of replaying the chat history (§9).
 - The HR feature (ROL-03) is **designed on slides, not built**. HR gets the plain document chat.
 - No ACP/A2A, no text-to-SQL, no ingredient substitutions, no HyDE or multi-query.
 - The repo is built to be **read** by reviewers, not run by them.
@@ -114,7 +114,7 @@ Each agent is defined in config (`config/agents.yaml`: system prompt, MCP paths,
 
 **Router.** It filters to the role's agents first. It then matches the question with bge-m3 against ~5–10 example questions per agent, plus keyword overrides ("for N people", "in grams" → kitchen). There is no LLM call.
 - Small talk ("hi", "thanks!", "what can you do?") gets the role's fixed `greeting` (`config/roles.yaml`), checked before everything else.
-- The router sees only the question, never the carried context (§9). A follow-up ("how long does it take?") still routes on its own words.
+- The router sees the question after the follow-up rewrite (§9): "and the brownie?" routes as "How much time do I need to make the brownie?", not on its own two words.
 - A confident match to a forbidden agent gets a fixed refusal.
 - A low-confidence match goes to the role's `default` agent.
 - Implementation notes:
@@ -222,13 +222,13 @@ Don't rely on the `file_0NN` naming pattern (`file_29.docx` breaks it).
 5. If the best reranker score is below **τ** (tuned on the dev split), return a fixed **"not found"** with no LLM call.
 6. Sort the kept chunks by `doc_id`, so the prompt prefix stays stable for prefix caching.
 
-**Follow-ups (#51):** with a carried context (§9), a question that says "it", "this", "those", "the recipe", "that one"… and names no known product gets a note after it: `how long does it take?` + `("it" = Lemon Pie)`. The agent passes that product to `search_docs`. A question naming a product gets no note (the named one wins), and neither does one that can't refer back ("what is the procedure that we follow in case of fire?": a bare "that" or "they" is mostly a relative pronoun or people). The API decides that, not the model: on Qwen3-4B, a hint on every question made unrelated questions skip the search or filter by the product.
+**Follow-ups (#51):** retrieval never sees a follow-up as asked. The API rewrites it first to stand alone (§9), so "how long does it take?" arrives as "How long does it take to make the lemon pie?" and names its product like any other question.
 
 Answers cite sources as `[doc_id §section]`.
 Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 - v1: answer from the context only, otherwise say "not found"; cite sources; ≤5 sentences; one few-shot example.
 - v2: v1, plus `product` only when the question names one. Questions come alone (no chat history), so "how long does it take?" gets "Which product do you mean?", not a guess. That reply is not `not_found`.
-- v3: v2 plus one line: the `("it" = X)` note names the product. `query` keeps the question's own words (the model otherwise sent only the product name, and missed the section). v2's wording is kept as is: rewording the "Which product do you mean?" rule made the model guess a product again (2 of 5 runs).
+- v3: v2, but `query` keeps the question's own words (the model otherwise sent only the product name, and missed the section). v2's "Which product do you mean?" wording is kept as is: rewording it made the model guess a product again (2 of 5 runs). It still answers a follow-up the rewrite couldn't complete, or one asked with no context.
 
 ---
 
@@ -312,30 +312,51 @@ Prompts are versioned: `prompts/retrieval.v1.md`, `v2`, …
 
 **Follow-ups (EXT-01, carried context, #51)**
 
-A follow-up like "how much time do I need to make it?" needs to know what "it" is. It doesn't need the whole chat, so the API carries a few fields from turn to turn instead of replaying the history:
+A follow-up like "how much time do I need to make it?", or "and the brownie?" after it, needs the turn before: the product, or what was asked about it. It doesn't need the whole chat, so the API carries the last question and rewrites the new one to stand alone:
 
 ```
-context = {product?: str}    # ~10 tokens
+context = {question?: str}    # the last question, as answered (~20 tokens)
 ```
 
-- **Built from tool call arguments** (`product` of any tool, the last one wins), else the product the question names. There is no extra LLM call, and nothing is parsed from the answer text. A value set in this turn replaces the old one; an unset one keeps it. Refusals and small talk return it unchanged.
-- **Known names only.** A product is a public recipe title or the sold product linked to one (`data/recipes/`, mounted read-only in the api service), matched like `search_docs` matches it. Cheesecake is not one: its only recipe is the secret.
-- **Held by the client.** `done` returns it, and the next `/chat` sends it back. The API validates it and drops whatever fails (an unknown product, a non-string, an unknown field), never a 422. Access stays in the tools, so a forged context reaches nothing the role can't already reach.
-- **A hint, not a filter.** A question that may refer back gets a note after it (`("it" = Lemon Pie)`), after the system prompt, so the prefix cache still hits. A product named in the question wins, and other questions get nothing (§6).
-- **Never holds tool results,** so the secret recipe stays out of the memory (§3). The log line gets `context`, the known name only.
+```mermaid
+sequenceDiagram
+  UI->>API: {question, context?}
+  API->>LLM: rewrite(previous, question)
+  LLM-->>API: standalone question
+  API->>API: route(standalone)
+  API->>Agent: standalone question
+  API-->>UI: done {context: {question: standalone}}
+```
 
-Why not the full history:
-
-| | Full history | Carried context |
+| Turn | Asked | Rewritten to (and carried) |
 | --- | --- | --- |
-| Tokens per earlier turn | ~300 for the answer, up to ~1.3k more if tool results are replayed | ~10 in total |
-| Fits `-c 4096` (§11) | 1–2 turns, then truncation | Always |
-| `search_docs` | Still sees the bare follow-up | Gets the product |
-| Secret recipe | Sits in the history | Only names are carried |
+| 1 | Tell me the lemon pie recipe. | — (no context) |
+| 2 | how much time do I need to make it? | How much time do I need to make the lemon pie? |
+| 3 | and the brownie? | How much time do I need to make the brownie? |
+| 4 | what is the fire procedure? | What is the fire procedure? (unchanged) |
 
-The cost: a follow-up that depends on the earlier *answer* ("the second step you mentioned") isn't covered. The target is short chats with straight answers, so that is accepted. The eval has two-turn items for it (§13).
+- **The rewrite** (`prompts/rewrite.v1.md`, `rewrite:` in `config/agents.yaml`) is one LLM call with no tools and `temperature: 0`, made only when a context came in and the question isn't small talk. Its prompt is three rules and three examples: fill in only what the new question leaves out, a named product replaces the old one, an unrelated question stays as it is. Router and agent see only the result, so it routes and searches like a question asked in full.
+- **Cost:** ~255 prompt + ~13 output tokens, **0.35–0.9 s** on the GTX 1050 Ti (12 live calls). A first question pays nothing.
+- **Fails safe.** If the call fails, or returns something that isn't one line of question size (empty, several lines, an answer), the question goes on as asked, so the worst case is the old "Which product do you mean?". The log line records `rewrite: {question, ms, tokens}` (`question: null` on failure).
+- **Held by the client.** `done` returns it, and the next `/chat` sends it back. The API drops whatever fails validation (a non-string, empty or over 500 characters, an unknown field), never a 422. Refusals and small talk return it unchanged. The context only ever changes what is *asked*; access stays in the tools, so a forged one reaches nothing the role can't already reach.
+- **Only the user's words.** The rewrite sees the two questions and nothing else, and the context is the question as answered. Answers and tool results are never in either, so the secret recipe stays out of the memory (§3).
 
-Left for later (next steps): a `period` for sales follow-ups, an `agent` field with a router fallback to it for low-confidence questions (only the baker gains: retrieval/kitchen), a visible context chip in the UI, and saved conversations (#44).
+Why a rewrite, not the full history or carried fields:
+
+| | Full history | Carried `product` (first cut) | Rewrite |
+| --- | --- | --- | --- |
+| Tokens in the answer prompt | ~300 per turn, up to ~1.3k more with tool results | ~10 | 0 (the question is just complete) |
+| Extra calls | none | none | 1 short one, follow-ups only |
+| "and the brownie?" | yes | lost what was asked | yes |
+| "how long to bake?" (no pronoun) | yes | missed (regex gate) | yes |
+| Router on a short follow-up | bare words | bare words | full question |
+| Secret recipe | sits in the history | names only | questions only |
+
+The first cut carried `product` only, with a regex deciding which questions got a `("it" = X)` note. It lost what the earlier question asked ("and the brownie?" no longer knew it was about time), missed back-references the regex didn't list, and the router still saw the bare follow-up.
+
+The cost: a follow-up that depends on the earlier *answer* ("the second step you mentioned") isn't covered, and a 4B rewrite can misread one (it is logged, and the live tests cover a follow-up, a topic switch, an unrelated question and "it" with no context). The target is short chats with straight answers, so that is accepted. The eval has two-turn items for it (§13).
+
+Left for later (next steps): showing the rewritten question in the UI ("answering: …"), and saved conversations (#44).
 
 ---
 
@@ -370,7 +391,7 @@ llama-server -m bge-m3-q8_0.gguf --embeddings -ngl 0 -t 2                       
 llama-server -m bge-reranker-v2-m3-q8_0.gguf --reranking -ngl 0 -t 2                                 # rerank, CPU
 ```
 
-- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + ~10 carried context (§9) + question, `max_tokens: 300` (`config/app.yaml`). No chat history goes into the prompt. A docs answer fits in 2048, but agent runs don't: a recipe from `get_recipe` is up to ~1.3k tokens, and the secret recipe tool returns JSON plus the full text. So the context is `-c 4096`, which costs ~140 MiB of VRAM (3.37 of 4 GiB used).
+- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + question (rewritten to stand alone on a follow-up, §9), `max_tokens: 300` (`config/app.yaml`). No chat history goes into the prompt. A docs answer fits in 2048, but agent runs don't: a recipe from `get_recipe` is up to ~1.3k tokens, and the secret recipe tool returns JSON plus the full text. So the context is `-c 4096`, which costs ~140 MiB of VRAM (3.37 of 4 GiB used).
 - **KV cache q8_0:** needed to fit next to the desktop's VRAM use.
 - **Prefix caching** (`cache_prompt`, on by default). Prompt order: stable system prompt → chunks sorted by `doc_id` → question.
 - **Answer cache** (behind a flag):
@@ -477,7 +498,7 @@ All config is validated at startup, so bad config fails fast.
 6. **Eval set + judge;** then BM25, rerank and τ tuning (retrieval ablation).
 7. **Ingestion agent;** then the rules-vs-agent experiment.
 8. **Benchmark and model comparison;** then the efficiency flags.
-9. **Extensions,** only if time is left. The order is still open (anti-injection, monitoring). Follow-ups via carried context (§9) come before the eval, so the eval measures them.
+9. **Extensions,** only if time is left. The order is still open (anti-injection, monitoring). Follow-ups via the rewrite (§9) come before the eval, so the eval measures them.
 
 ## 16. Open
 
