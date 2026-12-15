@@ -243,6 +243,28 @@ def test_agreement_counts_graded_items_only() -> None:
     assert judge.agree(marks, graded) == (1, 2, ["b"])
 
 
+def test_report_shows_question_expected_answer_and_why() -> None:
+    from bakers.eval import judge, report
+
+    ok = judge.Verdict(correct=True, grounded=True, role_fit=True, refusal_ok=True, reason="")
+    bad = ok.model_copy(update={"grounded": False, "reason": "made up <the> 90 minutes"})
+    items = {"a": item(id="a", must_include=["gluten"]), "b": item(id="b")}
+    runs = [
+        cres(id="a", question="Allergens?", answer="Gluten.", trace_id="t1"),
+        cres(id="b", question="Proofing?", answer="90 minutes."),
+    ]
+    graded = [
+        judge.Graded(id="a", split="dev", group="docs", verdict=ok),
+        judge.Graded(id="b", split="dev", group="docs", verdict=bad),
+    ]
+    page = report.render("run", items, runs, graded, "https://lf/traces/{trace_id}")
+    assert "50%" in page and "(1 of 2)" in page
+    assert "Should mention: “gluten”" in page
+    assert "made up &lt;the&gt; 90 minutes" in page  # escaped
+    assert "https://lf/traces/t1" in page
+    assert page.index("Proofing?") < page.index("Allergens?")  # failures first
+
+
 def test_secret_answers_are_stored_redacted(repo_cfg: Config, mcp_url: str, tmp_path: Path) -> None:  # noqa: F811
     script = Script([("get_secret_recipe", {})], "It needs zz-secret-marker cheese.")
     log = tmp_path / "api.jsonl"
