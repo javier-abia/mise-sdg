@@ -492,6 +492,18 @@ All config is validated at startup, so bad config fails fast.
 2. **Efficiency ladder:** baseline (top-10, all flags off) → rerank/top-3/`max_tokens` → prefix cache → KV q8_0 + FA → cache-reuse. Columns: prompt tokens, TTFT, total time, VRAM, hit@3.
 3. **LLM candidates:** Qwen3-4B, Llama 3.2 3B, Gemma ~4B, Phi-mini (a `models.yaml` swap). Measure quality, TTFT and VRAM.
 4. **Ingestion:** rules vs agent vs combined, against the gold manifest. Metrics: label accuracy, trap recall, flags found.
+   `bakers eval labelling`, 2026-12-15, Qwen3-4B (35 files; the secret one is never shown to the agent):
+
+   | Labeller | Label accuracy | Trap recall | Flags found | Wrong |
+   | --- | --- | --- | --- | --- |
+   | rules | 100% | 100% | 100% | - |
+   | agent | 86% | 67% | 56% | 006, 027, 028, 032, 035 |
+   | combined | 97% | 100% | 100% | 027 |
+
+   - Alone, the agent misses traps: it includes 006 and 028, whose ingredients are real food. It also puts hr and bakery procedures in `general`.
+   - Combined, its one cost is file_027 (the virality report): it calls it off-topic, and "any exclusion stands" drops it. That error is the safe kind, and the human approval step catches it.
+   - It adds `off_topic` to 030 and 29, which the rules already exclude.
+   - On 036 it ran out of its 5 requests; the rules' label stands. Qwen3-4B tends to keep writing after the JSON label, so the agent reads only the first JSON object and has its own 600-token output budget.
 5. **Agents vs single agent:** prompt tokens via `/tokenize`; tool-choice accuracy if time allows.
 6. **Prompt versions** on dev: judge pass rates for each version.
    Deterministic checks on dev (48 items, `bakers eval chat --split dev --prompt …`), 2026-12-15, Qwen3-4B; judge pass rates to follow:
