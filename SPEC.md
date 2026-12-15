@@ -424,7 +424,7 @@ All config is validated at startup, so bad config fails fast.
 | --- | --- |
 | `qdrant` | named volume; `127.0.0.1:6333` for the dashboard |
 | `llm` / `embed` / `rerank` | llama.cpp; `llm` gets the GPU via `nvidia-container-toolkit` |
-| `mcp` | internal only |
+| `mcp` | internal only (`compose.dev.yaml` publishes `127.0.0.1:9000` for the host-side CLI) |
 | `ingest` | one-shot. The dataset is mounted read-only here and only here. It writes `data/` (recipe JSON, encrypted secret, hash state) |
 | `api` | `127.0.0.1:8000`; waits for the services it needs to be healthy and for `ingest` to finish successfully |
 | `ui` | `127.0.0.1:8501` |
