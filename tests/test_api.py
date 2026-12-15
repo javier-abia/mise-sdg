@@ -248,7 +248,6 @@ def test_sales_answer_streams_status_table_tokens_sources_done(
     assert dict(events)["done"] == {
         "agent": "sales",
         "partial": False,
-        "cached": False,
         "context": {"question": "revenue by product this year?"},
     }
 
