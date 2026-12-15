@@ -10,6 +10,7 @@ context (SPEC §9) is not kept apart: it is the last answered turn's, so New cha
 """
 
 import re
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -253,14 +254,20 @@ def render_reply(r: Reply, retry_key: str | None = None) -> None:
         st.caption(":material/hourglass_bottom: Partial answer: hit the step limit.")
     if r.sources:
         render_sources(r.sources)
+    meta = [r.agent.capitalize()] if r.agent else []
+    if r.seconds is not None:
+        meta.append(f"{r.seconds:.1f} s")
     if r.cached:
-        st.caption(":material/bolt: cached")
+        meta.append(":material/bolt: cached")
+    if meta:
+        st.caption(" · ".join(meta))
 
 
 def ask(turn: Turn) -> None:
     """Stream one answer: status line until the first token, then the text. The full reply
     (citations, tables, sources) renders on the rerun."""
     reply = Reply()
+    start = time.monotonic()
     slot = st.empty()
     status = slot.status("Thinking…", expanded=False)
 
@@ -268,6 +275,8 @@ def ask(turn: Turn) -> None:
         context = carried(st.session_state.turns)
         for e in api().chat(st.session_state.token, turn.question, context):
             reply.add(e)
+            if e.name == "done":
+                reply.seconds = time.monotonic() - start
             if e.name == "status":
                 status.update(label=e.data["message"].capitalize())
             elif e.name == "token":

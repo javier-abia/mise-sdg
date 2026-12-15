@@ -370,7 +370,7 @@ Left for later (next steps): showing the rewritten question in the UI ("answerin
   - The inline `[doc_id §section]` markers stay in the text.
   - A collapsed **Sources (n)** expander holds one card per source: title, section, collection badge, score, chunk text.
   - The secret recipe gets a red **Restricted** badge.
-  - Cached answers get a small "⚡ cached" caption.
+  - A small caption under each answer: the agent that answered and the time from sending to `done`, measured in the UI (`Sales · 4.2 s`), plus "⚡ cached" on cached answers.
 - **States:**
   - not_found: neutral box
   - refusal: amber box
