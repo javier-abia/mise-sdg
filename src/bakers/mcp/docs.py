@@ -157,6 +157,8 @@ def search(
     if not collections:
         return SearchResult(status="not_found", hits=[])
     valid = products(qdrant, collections)
+    if not valid:  # e.g. hr asking for a recipe: no product to retry with, just search
+        product = None
     product = resolve_product(product, valid) if product else mentioned_product(query, valid)
     if product and section is None:
         section = keyword_section(query, product)
