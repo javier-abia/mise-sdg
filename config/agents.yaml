@@ -26,7 +26,7 @@ rewrite:
 agents:
   retrieval:
     description: Answers from the bakery's documents (recipes, procedures, policies), with sources.
-    prompt: prompts/retrieval.v3.md
+    prompt: prompts/retrieval.v4.md
     mcp: [docs]
     examples:
       - What allergens does the lemon pie contain?
@@ -56,7 +56,7 @@ agents:
 
   kitchen:
     description: Recipes as data, scaling to N servings, unit conversions and allergen filters.
-    prompt: prompts/kitchen.v1.md
+    prompt: prompts/kitchen.v2.md
     mcp: [kitchen]
     delegates: [retrieval]
     examples:
