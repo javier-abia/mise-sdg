@@ -19,6 +19,7 @@ from test_mcp import JWT, deps  # noqa: F401 (fixture)
 from bakers.api.app import build_app
 from bakers.api.chat import Chat, JsonLines
 from bakers.core.config import Config
+from bakers.ui.cite import answer_html, number_sources
 from bakers.ui.client import UNREACHABLE, Api, Event, Reply, Unauthorized, parse_sse
 
 pytestmark = [
@@ -159,19 +160,54 @@ def test_wrong_password_stays_on_login(app_at: Callable[..., AppTest]) -> None:
 def test_sidebar_shows_user_and_only_the_roles_agents(app_at: Callable[..., AppTest]) -> None:
     at = log_in(app_at(), "ana")
     side = "\n".join(m.value for m in at.sidebar.markdown)
-    assert "**Ana**" in side
-    assert "Scale recipes" in side
-    assert "Sales, ratings" not in side
+    assert "mise-id-name'>Ana<" in side
+    assert "Scale &amp; convert" in side or "Scale & convert" in side
+    assert "Sales & ratings" not in side
+    assert "Scale the apple pie for 4 people." in [b.label for b in at.button]  # baker's chips
     assert not any("answered on its own" in c.value for c in at.caption)  # follow-ups work
 
 
-def test_docs_answer_keeps_citations_and_shows_source_cards(
+def test_docs_answer_numbers_citations_and_shows_source_cards(
     app_at: Callable[..., AppTest],
 ) -> None:
     at = app_at([("search_docs", {"query": "fire"})], "Leave by the exit [x §y].")
     ask_in(log_in(at, "helen"), "fire plan?")
-    assert '<span class="mise-cite">[x §y]</span>' in markdown(at)
+    assert re.search(r'exit<sup class="mise-cite" title="[^"]*">1</sup>\.', markdown(at))
+    assert "[x §y]" not in markdown(at)
     assert at.expander[-1].label.startswith("Sources (")
+
+
+def test_citation_numbers_follow_the_answer_then_the_rest() -> None:
+    sources = [
+        {"kind": "docs", "doc_id": "f1", "section": "Intro"},
+        {"kind": "docs", "doc_id": "f2", "section": "Allergens"},
+        {"kind": "sales", "title": "Sales"},
+    ]
+    text = "Eggs [f2 §allergens]. See [f9 §x] and again [f2 §Allergens]."
+    assert number_sources(text, sources) == {"f2 §allergens": 1, "f9 §x": 2, "f1 §intro": 3}
+    html = answer_html(text, number_sources(text, sources), {"f2 §allergens": "Pie · Allergens"})
+    assert html.startswith('Eggs<sup class="mise-cite" title="Pie · Allergens">1</sup>.')
+
+
+def test_empty_submit_is_a_field_check_not_an_api_call(app_at: Callable[..., AppTest]) -> None:
+    at = app_at()
+    at.button[0].click().run()
+    assert [e.value for e in at.error] == ["Enter a username."]
+
+
+def test_demo_role_card_logs_in_with_one_click(app_at: Callable[..., AppTest]) -> None:
+    at = app_at()
+    at.button(key="demo-carla").click().run()
+    assert not at.exception, at.exception
+    assert at.session_state.me.role == "cofounder"
+
+
+def test_suggestion_chip_asks_the_question(app_at: Callable[..., AppTest]) -> None:
+    at = log_in(app_at("Here it is."), "sam")
+    at.button(key="suggest-0").click().run()
+    assert not at.exception, at.exception
+    assert "Give me a sales report for 2024." in markdown(at)
+    assert "Here it is." in markdown(at)
 
 
 def test_sales_answer_shows_table_and_chart(app_at: Callable[..., AppTest]) -> None:
@@ -208,7 +244,7 @@ def test_new_chat_clears_the_turns_and_keeps_the_login(app_at: Callable[..., App
     at.button(key="new-chat").click().run()
     assert not at.exception, at.exception
     assert "First answer." not in markdown(at)
-    assert any("Good " in m for m in markdown(at).splitlines())  # the greeting is back
+    assert "What do the numbers say, Sam?" in markdown(at)  # the empty state is back
     assert at.chat_input  # still logged in
     assert at.session_state.token
 
