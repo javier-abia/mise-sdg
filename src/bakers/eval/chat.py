@@ -4,8 +4,11 @@ MCP, LLM), as its role, with deterministic checks on what the user would see.
 Runs in-process on `Chat.stream`, the code behind `/chat`, so it reads the tools each run
 called from the same log line the API writes. Needs the llm, embed, rerank, Qdrant and MCP.
 
-An answer that used the secret recipe is checked, then stored redacted: results go to
-`logs/eval/` and to the judge, and the secret goes to neither (SPEC §3).
+Each result keeps what its tools returned (`tool_results`), so the judge can check the
+answer's facts against the recipe or sales data, not just a source title.
+
+An answer that used the secret recipe is checked, then stored redacted and without its tool
+results: results go to `logs/eval/` and to the judge, and the secret goes to neither (SPEC §3).
 """
 
 import asyncio
@@ -40,6 +43,8 @@ class Result(BaseModel):
     total_ms: int | None
     rewrite: str | None  # follow-ups: the question as rewritten
     checks: dict[str, bool]  # check name → passed
+    # What each tool returned ({tool, depth, result}), for the judge to check facts against.
+    tool_results: list[dict[str, Any]] = []
     trace_id: str | None = None  # its Langfuse trace, when run as an experiment
 
     @property
@@ -93,7 +98,9 @@ async def ask(chat: Chat, item: Item, jwt_secret: bytes, log: Path) -> Result:
     who = Identity(f"eval-{item.id}", item.role)
     token = issue_token(jwt_secret, who)
     ctx = Context(question=item.previous) if item.previous else None
-    events = [(e.name, e.data) async for e in chat.stream(item.question, who, token, ctx)]
+    tool_results: list[dict[str, Any]] = []
+    stream = chat.stream(item.question, who, token, ctx, tool_results)
+    events = [(e.name, e.data) async for e in stream]
     record = json.loads(log.read_text().splitlines()[-1])
     answer = "".join(d for n, d in events if n == "token")
     done = next((d for n, d in events if n == "done"), {})
@@ -113,10 +120,11 @@ async def ask(chat: Chat, item: Item, jwt_secret: bytes, log: Path) -> Result:
         total_ms=record.get("total_ms"),
         rewrite=(record.get("rewrite") or {}).get("question"),
         checks={},
+        tool_results=tool_results,
     )
     checks = check(item, r)
     if SECRET_TOOL in r.tools:  # never into logs/eval or the judge (SPEC §3)
-        r = r.model_copy(update={"answer": REDACTED})
+        r = r.model_copy(update={"answer": REDACTED, "tool_results": []})
     return r.model_copy(update={"checks": checks})
 
 

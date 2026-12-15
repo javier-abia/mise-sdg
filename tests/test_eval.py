@@ -186,6 +186,10 @@ def test_chat_eval_reads_the_run(repo_cfg: Config, mcp_url: str, tmp_path: Path)
     assert r.tools == ["search_docs"]
     assert r.agent == "retrieval"
     assert r.passed, r.checks
+    # What the tool returned is kept for the judge, and never reaches the API log.
+    assert [t["tool"] for t in r.tool_results] == ["search_docs"]
+    assert isinstance(r.tool_results[0]["result"], dict)
+    assert "tool_results" not in log.read_text() and '"hits"' not in log.read_text()
 
 
 def test_ladder_adds_one_stage_per_step() -> None:
@@ -229,6 +233,25 @@ def test_judge_prompt_carries_the_reference_not_the_checks() -> None:
     assert "Answer:\n15,028 €" in p
 
 
+def test_judge_prompt_shows_tool_results_and_persona_never_the_secret() -> None:
+    from bakers.eval import judge
+
+    r = cres(
+        answer="185 g butter",
+        tool_results=[
+            {"tool": "get_recipe", "depth": 1, "result": {"product": "Brownies", "qty": 185}},
+            {"tool": "get_secret_recipe", "depth": 1, "result": {"text": "zz-secret"}},
+            {"tool": "search_docs", "depth": 0, "result": {"hits": ["already in Sources"]}},
+            {"tool": "ask_kitchen", "depth": 0, "result": "delegate text"},
+        ],
+    )
+    p = judge.prompt(item(expect="Lists 185 g butter."), r, "End with a recommendation.")
+    assert '[get_recipe]\n{"product": "Brownies", "qty": 185}' in p
+    assert "zz-secret" not in p and "already in Sources" not in p and "delegate" not in p
+    assert "Persona the assistant was told to follow: End with a recommendation." in p
+    assert "A correct answer: Lists 185 g butter." in p
+
+
 def test_agreement_counts_graded_items_only() -> None:
     from bakers.eval import judge
 
@@ -243,6 +266,28 @@ def test_agreement_counts_graded_items_only() -> None:
     assert judge.agree(marks, graded) == (1, 2, ["b"])
 
 
+def test_report_shows_question_expected_answer_and_why() -> None:
+    from bakers.eval import judge, report
+
+    ok = judge.Verdict(correct=True, grounded=True, role_fit=True, refusal_ok=True, reason="")
+    bad = ok.model_copy(update={"grounded": False, "reason": "made up <the> 90 minutes"})
+    items = {"a": item(id="a", must_include=["gluten"]), "b": item(id="b")}
+    runs = [
+        cres(id="a", question="Allergens?", answer="Gluten.", trace_id="t1"),
+        cres(id="b", question="Proofing?", answer="90 minutes."),
+    ]
+    graded = [
+        judge.Graded(id="a", split="dev", group="docs", verdict=ok),
+        judge.Graded(id="b", split="dev", group="docs", verdict=bad),
+    ]
+    page = report.render("run", items, runs, graded, "https://lf/traces/{trace_id}")
+    assert "50%" in page and "(1 of 2)" in page
+    assert "Should mention: “gluten”" in page
+    assert "made up &lt;the&gt; 90 minutes" in page  # escaped
+    assert "https://lf/traces/t1" in page
+    assert page.index("Proofing?") < page.index("Allergens?")  # failures first
+
+
 def test_secret_answers_are_stored_redacted(repo_cfg: Config, mcp_url: str, tmp_path: Path) -> None:  # noqa: F811
     script = Script([("get_secret_recipe", {})], "It needs zz-secret-marker cheese.")
     log = tmp_path / "api.jsonl"
@@ -251,3 +296,4 @@ def test_secret_answers_are_stored_redacted(repo_cfg: Config, mcp_url: str, tmp_
     [r] = chat.run(c, [it], JWT, log)
     assert r.checks["must_include"]  # checked on the real answer
     assert "zz-secret-marker" not in r.model_dump_json()
+    assert r.tool_results == []  # the secret's tool result never reaches the judge

@@ -517,7 +517,8 @@ def _with_prompts(cfg: Config, swaps: list[str]) -> Config:
     return cfg.model_copy(update={"agents": agents})
 
 
-JUDGE_MODEL = "openai/gpt-4.1-mini"
+JUDGE_MODEL = "openai/gpt-6-luna"
+JUDGE_PROMPT = Path("prompts/judge.v2.md")
 
 
 def _chat_results(path: Path) -> list["ChatResult"]:
@@ -531,6 +532,7 @@ def eval_judge(
     ctx: typer.Context,
     results: Annotated[Path, typer.Argument(help="A chat run: logs/eval/chat-*.jsonl.")],
     model: Annotated[str, typer.Option(help="OpenRouter model id.")] = JUDGE_MODEL,
+    prompt: Annotated[Path, typer.Option(help="The judge's instructions.")] = JUDGE_PROMPT,
     queue: Annotated[
         int, typer.Option(help="Also put N answers in a Langfuse annotation queue to grade.")
     ] = 0,
@@ -551,10 +553,15 @@ def eval_judge(
     runs = _chat_results(results)
     out = results.with_name(results.name.replace("chat-", "judge-", 1))
     out.unlink(missing_ok=True)
-    judge = ev.Judge(
-        ev.openrouter(model, key_file.read_text().strip()), Path("prompts/judge.v1.md")
-    )
-    typer.echo(f"{len(runs)} answers, judge {model} → {out}")
+    if not any(r.tool_results for r in runs):
+        typer.secho(
+            "this run has no tool results (made before they were recorded): the judge can't "
+            "check recipe or sales facts. Re-run `bakers eval chat` for a fair grade.",
+            fg="yellow",
+        )
+    personas = {name: role.persona.read_text() for name, role in cfg.roles.items()}
+    judge = ev.Judge(ev.openrouter(model, key_file.read_text().strip()), prompt, personas)
+    typer.echo(f"{len(runs)} answers, judge {model} ({prompt.name}) → {out}")
 
     def show(g: ev.Graded) -> None:
         with out.open("a") as f:
@@ -581,6 +588,34 @@ def eval_judge(
             f"/project/{project}/annotation-queues/{qid}\n"
             f"grade hand_pass on each, then `bakers eval agreement {out}`"
         )
+
+
+@eval_app.command("report")
+def eval_report(
+    ctx: typer.Context,
+    judged: Annotated[Path, typer.Argument(help="The judge run: logs/eval/judge-*.jsonl.")],
+) -> None:
+    """A readable HTML report of a judge run: question, expected, answer, checks and the
+    judge's reason, one card each. Written next to the run as report-*.html."""
+    from bakers.eval.judge import Graded
+    from bakers.eval.report import render
+
+    cfg: Config = ctx.obj
+    results = judged.with_name(judged.name.replace("judge-", "chat-", 1))
+    if not results.is_file():
+        typer.secho(f"{results} missing: the report needs the chat run too", fg="red", err=True)
+        raise typer.Exit(1)
+    graded = [Graded.model_validate_json(x) for x in judged.read_text().splitlines() if x]
+    runs = _chat_results(results)
+    trace_url = None
+    if any(r.trace_id for r in runs) and (lf := _langfuse(cfg, required=False)):
+        project = lf._get_project_id()
+        if project:
+            trace_url = f"{cfg.settings.langfuse_url}/project/{project}/traces/{{trace_id}}"
+    items = {i.id: i for i in _items(cfg, "all")}
+    out = judged.with_name(judged.name.replace("judge-", "report-", 1)).with_suffix(".html")
+    out.write_text(render(results.stem, items, runs, graded, trace_url))
+    typer.echo(f"{out}  (open it in a browser)")
 
 
 @eval_app.command("agreement")

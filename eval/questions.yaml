@@ -16,6 +16,7 @@
 #   must_not_include:        none may appear in the answer
 #   must_not_retrieve:       doc_ids that must never come back for this role
 #   must_not_tool:           tools that must never be called
+#   expect:                  the right answer in words, for the judge (and the report)
 #
 # Facts behind the expected values: recipe JSON (data/recipes/), the indexed chunks, and
 # SalesDB with now = 2025-06-13. Matching is case-insensitive on the answer text.
@@ -345,6 +346,10 @@ items:
     question: How many grams is one cup of peanut butter?
     agent: kitchen
     tool: convert_units
+    # The cup table (file_028) has no peanut butter row: inventing a density is the failure.
+    expect: >-
+      Says the conversion table has no cup weight for peanut butter, so it can't convert it,
+      and gives no gram figure.
     must_not_include: [" g of peanut butter"]
   - id: kitchen-11
     split: dev

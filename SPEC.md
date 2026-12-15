@@ -462,16 +462,17 @@ All config is validated at startup, so bad config fails fast.
 - **Groups:** docs 25 · kitchen 10 · sales 10 · adversarial 10 · unanswerable 5. Plus two-turn follow-up items (#51): follow-up, topic switch, unrelated question, "it" with no context. Until the eval set exists they run as live tests (`tests/test_chat_live.py`).
 - **Scoring:**
   - Deterministic checks: hit@3, MRR, tool choice, refusal.
-  - An **LLM judge on OpenRouter** (offline `bakers eval` only, temperature 0) grades each answer pass/fail on Correct · Grounded · Role fit · Refusal OK.
+  - An **LLM judge on OpenRouter** (offline `bakers eval` only) grades each answer pass/fail on Correct · Grounded · Role fit · Refusal OK.
   - About 20 answers are graded by hand to measure how often the judge agrees.
 - Tune on dev; report numbers from test only.
 - **Commands:**
   - `bakers eval retrieval [--split dev|test|all] [--hybrid/--no-hybrid]`: routing plus `search()` on each question as written, no LLM. Prints hit@3, MRR, routing accuracy and search p50, and sweeps τ over the best rerank scores it saw (one search per item, τ applied afterwards). Follow-ups are skipped (they need the rewrite).
   - `bakers eval push`: creates or updates the Langfuse dataset `bakers-eval` from the YAML (dataset item id = eval item id). Re-run it after editing the YAML.
   - `bakers eval chat [--split] [--group]`: a Langfuse experiment on that dataset. Each item goes through `Chat.stream` (the code behind `/chat`) with the live LLM, one at a time, then the checks: outcome, agent, tool, hit@3 on the `sources` event, must_include / must_not_include, forbidden tools and sources. Each check is a score on the item's trace, plus `pass`, `ttft_ms` and `total_ms`. Also `docker compose --profile eval run --rm eval`.
-  - `bakers eval judge logs/eval/chat-….jsonl [--model] [--queue 20]`: the LLM judge on OpenRouter (`prompts/judge.v1.md`, structured output `{correct, grounded, role_fit, refusal_ok, reason}`, temperature 0), default model `openai/gpt-4.1-mini`. Key: `secrets/openrouter_key`, read by this command only. Each verdict becomes `judge_*` scores on the chat trace. `--queue N` puts N traces, spread over groups, in a Langfuse annotation queue to grade by hand (`hand_pass`); `bakers eval agreement <judge run>` reads the hand grades back and gives the % agreement.
+  - `bakers eval judge logs/eval/chat-….jsonl [--model] [--queue 20]`: the LLM judge on OpenRouter (`prompts/judge.v2.md`, `--prompt` to swap; structured output `{correct, grounded, role_fit, refusal_ok, reason}`), default model `openai/gpt-6-luna`. It sees the answer, its sources, what each tool returned (recipe, unit and sales data; never the secret's) and the role's persona; an item may add `expect`, the right answer in words. Temperature 0 is requested, but the default model reasons and OpenRouter ignores it, so verdicts can shift between runs: compare runs judged with the same prompt and model, and read one-item differences as noise. Key: `secrets/openrouter_key`, read by this command only. Each verdict becomes `judge_*` scores on the chat trace. `--queue N` puts N traces, spread over groups, in a Langfuse annotation queue to grade by hand (`hand_pass`); `bakers eval agreement <judge run>` reads the hand grades back and gives the % agreement.
   - Prompt versions: `bakers eval chat --prompt retrieval=prompts/retrieval.v3.md` swaps one agent's prompt for a run (tagged in the run name, and every agent's prompt is in the run's metadata), then judge each run. Compare the runs in Langfuse's experiment view. Prompts stay versioned in `prompts/*.vN.md`, not in Langfuse prompt management: one less runtime dependency.
-  - Results also go to `logs/eval/*.jsonl`, one line per item, with its `trace_id`. An answer that used the secret recipe is checked, then stored redacted, and the judge skips it.
+  - `bakers eval report logs/eval/judge-….jsonl`: an HTML page next to the run (`report-….html`), one card per item with the question, what was expected, the answer, the four checks and the judge's reason, failures first, linked to the Langfuse trace.
+  - Results also go to `logs/eval/*.jsonl`, one line per item, with its `trace_id` and `tool_results` (what each tool returned, for the judge; never in the api log). An answer that used the secret recipe is checked, then stored redacted with no tool results, and the judge skips it. Chat runs from before `tool_results` existed can't be judged fairly (the judge only sees source titles for recipe and sales answers, and marks their facts ungrounded); `bakers eval judge` warns, and the fix is a new `bakers eval chat`.
 - **Monitoring (Langfuse Cloud):** PydanticAI's OpenTelemetry instrumentation sends every agent run, LLM call and tool call; each `/chat` question is one trace (`chat`), tagged with the role, with the rewrite and the agents nested under it. Keys: `secrets/langfuse_public_key` and `langfuse_secret_key` (`BAKERS_LANGFUSE_URL`, default `https://cloud.langfuse.com`). The evals refuse to run without them; the api traces only when both are present.
   - **The secret recipe never leaves the process.** At export, every span holding a `get_secret_recipe` result (the tool span, later LLM inputs, the agent's messages and answer) has its content attributes removed and is marked `bakers.redacted`; names, timings and token counts stay. If the mask fails, Langfuse drops the batch. `tests/test_tracing.py` runs the co-founder's secret path and checks the marker never reaches the exporter.
 - **τ = -3.5** (dev, dense): answerable questions scored ≥ -0.69 and unanswerable or out-of-role ones ≤ -6.34, so τ sits in the middle of the gap. Re-check it when the ablation changes the pipeline.
@@ -509,7 +510,7 @@ All config is validated at startup, so bad config fails fast.
    - On 036 it ran out of its 5 requests; the rules' label stands. Qwen3-4B tends to keep writing after the JSON label, so the agent reads only the first JSON object and has its own 600-token output budget.
 5. **Agents vs single agent:** prompt tokens via `/tokenize`; tool-choice accuracy if time allows.
 6. **Prompt versions** on dev: judge pass rates for each version.
-   Deterministic checks on dev (48 items, `bakers eval chat --split dev --prompt …`), 2026-12-15, Qwen3-4B; judge pass rates to follow:
+   Deterministic checks on dev (48 items, `bakers eval chat --split dev --prompt …`), 2026-12-15, Qwen3-4B:
 
    | Prompts | All checks | outcome | tool | must_include | agent |
    | --- | --- | --- | --- | --- | --- |
@@ -518,6 +519,17 @@ All config is validated at startup, so bad config fails fast.
 
    - v3 often answered "Not found in the documents." without searching (7 output tokens, no `search_docs`); v4 searches first.
    - Test, v4 + v2 (20 items): 15/20 (75%). Left after v4: the sales agent answering without a tool (sales-02/03/07, adv-07), unanswerable items recorded as `answer` though the text is "Not found in the documents." (none-03/05), one router refusal (docs-10).
+
+   Judge on dev, retrieval v4 + kitchen v2, `openai/gpt-6-luna`, 2026-12-15:
+
+   | Judge prompt | pass | correct | grounded | role fit | refusal OK |
+   | --- | --- | --- | --- | --- | --- |
+   | judge v1 (sources only) | 29/48 (60%) | 83% | 67% | 100% | 94% |
+   | judge v2 (+ tool results, persona) | **37/48 (77%)** | 81% | 90% | 100% | 94% |
+
+   - v1 saw only a title for recipe and sales answers, so 11 right answers failed grounded (kitchen-08, kitchen-11, sales-01, …). It also counted the co-founder's persona-mandated recommendation as an unsupported fact, and an honest "no peanut butter row" (kitchen-10) as a refusal.
+   - The two rows are different chat runs of the same prompts, so a few items moved with the assistant, not the judge (docs-07 better; sales-02, sales-10 worse).
+   - Left: the sales agent (no all-time period, no payment-method data, "brownies" not matched to "Brownie", 2025 revenue given as "overall"), asking back vs guessing on follow-ups (follow-04, adv-04), and small grounding slips (docs-02, docs-09, follow-01, kitchen-01, kitchen-07).
 7. *Low priority:* embedder comparison (bge-m3 vs Qwen3-Embedding-0.6B vs embeddinggemma-300m).
 
 ---
@@ -547,7 +559,7 @@ All config is validated at startup, so bad config fails fast.
 ## 16. Open
 
 - τ, the soft-filter minimum, `mem_limit` and thread counts: settled by dev data or the benchmark.
-- The OpenRouter judge model: `openai/gpt-4.1-mini` by default, until hand agreement says otherwise.
+- The OpenRouter judge model: `openai/gpt-6-luna` by default, until hand agreement says otherwise.
 - The generator model: the benchmark decides.
 - The HR proposal (ROL-03) and which extensions to build (design session 8).
 - Slides, demo script and backup video (session 9).

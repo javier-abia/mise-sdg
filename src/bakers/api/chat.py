@@ -106,6 +106,9 @@ class _Run:
     sources: list[Source] = field(default_factory=list)
     searches: list[str] = field(default_factory=list)  # search_docs statuses, in order
     recipe_missed: bool = False  # get/scale_recipe named a recipe that doesn't exist
+    # Every tool result, in order, when the caller asked for them (the eval's judge only:
+    # never logged, never sent to the client).
+    results: list[dict[str, Any]] | None = None
 
     def ms(self, at: float | None = None) -> int:
         """Milliseconds since the question arrived, until `at` (default: now)."""
@@ -157,9 +160,15 @@ class Chat:
             return self._router
 
     async def stream(
-        self, question: str, who: Identity, token: str, context: Context | None = None
+        self,
+        question: str,
+        who: Identity,
+        token: str,
+        context: Context | None = None,
+        tool_results: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[Event]:
-        r = _Run()
+        """`tool_results`, when given, collects every tool result (any depth) for the eval."""
+        r = _Run(results=tool_results)
         ctx = context or Context()
         record: dict[str, Any] = {
             "ts": datetime.now(UTC).isoformat(),
@@ -341,14 +350,26 @@ def _translate(depth: int, e: AgentStreamEvent, r: _Run) -> list[Event]:
                 }
             )
             return [Event("status", {"message": status(call.tool_name)})]
-        case FunctionToolResultEvent(part=ToolReturnPart(tool_name=tool, content=dict() as result)):
+        case FunctionToolResultEvent(part=ToolReturnPart(tool_name=tool, content=content)) if (
+            r.results is not None
+        ):
+            r.results.append({"tool": tool, "depth": depth, "result": content})
+            return _translate_result(tool, content, r)
+        case FunctionToolResultEvent(part=ToolReturnPart(tool_name=tool, content=content)):
+            return _translate_result(tool, content, r)
+    return []
+
+
+def _translate_result(tool: str, content: Any, r: _Run) -> list[Event]:
+    match content:
+        case dict() as result:
             if tool == "search_docs":
                 r.searches.append(str(result.get("status")))
             r.add_sources(sources(tool, result))
             art = artifact(tool, result)
             return [Event("artifact", art.model_dump(exclude_none=True))] if art else []
         # A tool error comes back as text (pydantic-ai's MCP client hands it to the model).
-        case FunctionToolResultEvent(part=ToolReturnPart(tool_name=tool, content=str() as err)):
+        case str() as err:
             if tool in RECIPE_LOOKUPS and err.startswith(NO_RECIPE):
                 r.recipe_missed = True
     return []
