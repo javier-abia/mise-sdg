@@ -114,12 +114,15 @@ def products(qdrant: QdrantClient, collections: Sequence[str]) -> list[str]:
 
 
 def resolve_product(name: str, valid: Sequence[str]) -> str:
-    """Case-insensitive exact match, else a unique substring match, else a ToolError."""
-    want = name.strip().casefold()
-    exact = [p for p in valid if p.casefold() == want]
-    partial = [p for p in valid if want and want in p.casefold()]
-    if exact or len(partial) == 1:
-        return (exact or partial)[0]
+    """Case-insensitive exact match, else a unique substring match, else a ToolError. A
+    plural is tried as its singular too: the model asks for "brownies", the data says
+    "Brownie"."""
+    full = name.strip().casefold()
+    for want in dict.fromkeys([full, full.removesuffix("s")]):
+        exact = [p for p in valid if p.casefold() == want]
+        partial = [p for p in valid if want and want in p.casefold()]
+        if exact or len(partial) == 1:
+            return (exact or partial)[0]
     raise ToolError(f"unknown product {name!r}. Valid products: {', '.join(valid)}")
 
 
