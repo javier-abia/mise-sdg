@@ -561,7 +561,7 @@ items:
     role: baker
     previous: Tell me the lemon pie recipe.
     question: how much time do I need to make it?
-    agent: retrieval
+    agent: [retrieval, kitchen]   # kitchen's get_recipe returns the times too (#72)
     gold: [file_002 §Preparation time]
     must_include: ["35"]
   - id: follow-02

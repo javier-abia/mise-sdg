@@ -394,7 +394,7 @@ llama-server -m bge-m3-q8_0.gguf --embeddings -ngl 0 -t 2                       
 llama-server -m bge-reranker-v2-m3-q8_0.gguf --reranking -ngl 0 -t 2                                 # rerank, CPU
 ```
 
-- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + question (rewritten to stand alone on a follow-up, §9), `max_tokens: 300` (`config/app.yaml`). No chat history goes into the prompt. A docs answer fits in 2048, but agent runs don't: a recipe from `get_recipe` is up to ~1.3k tokens, and the secret recipe tool returns JSON plus the full text. So the context is `-c 4096`, which costs ~140 MiB of VRAM (3.37 of 4 GiB used).
+- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + question (rewritten to stand alone on a follow-up, §9), `max_tokens: 300` (`config/app.yaml`). No chat history goes into the prompt. A docs answer fits in 2048, but agent runs don't: a recipe from `get_recipe` is up to ~1.3k tokens, and the secret recipe tool returns JSON plus the full text. So the context is `-c 4096`, which costs ~140 MiB of VRAM (the llm peaks at 2836 MiB over an eval run, ~3.6 of 4 GiB with the desktop; §13 exp 3).
 - **KV cache q8_0:** needed to fit next to the desktop's VRAM use.
 - **Prefix caching** (`cache_prompt`, on by default). Prompt order: stable system prompt → chunks sorted by `doc_id` → question.
 - **No answer cache in v1** (#21). Invalidating it and keeping the secret out of it add risk and things to defend, for a speedup the demo doesn't need. llama.cpp's prefix cache already covers the repeated system prompt. It goes on the "next steps" slide.
@@ -416,7 +416,7 @@ All config is validated at startup, so bad config fails fast.
 
 **Package:** `src/bakers/{core,api,agents,mcp,ingest,sales,kitchen,eval,ui}`, Python 3.12, managed with uv.
 **CLI:** `bakers ingest | eval | models pull | secrets init`.
-- `models pull` reads `config/models.yaml` (HF repo, file, revision, sha256) and downloads into `models/` (git-ignored). The llm entry may add `one_system_message: true` for chat templates that take a single system message (Mistral's; §13 exp 3).
+- `models pull` reads `config/models.yaml` (HF repo, file, revision, sha256) and downloads into `models/` (git-ignored).
 - Before the demo: `docker compose ps` all healthy, `/ready`, then one question per role by hand (it also warms the router and llama-server's prompt cache). A `bakers doctor` command is a next step.
 
 **Compose:** one `bakers` image (a different `command` per service) plus the llama.cpp `server-cuda` image (CUDA 12, pinned; **never** `cuda13`).
@@ -445,7 +445,7 @@ All config is validated at startup, so bad config fails fast.
 **Tests**
 | Tier | Needs | Covers |
 | --- | --- | --- |
-| `unit` | nothing | KPIs match the inventory, period parser, like-for-like dates, recipe JSON parsing, role → toolset registration, cache keys, manifest default-deny |
+| `unit` | nothing | KPIs match the inventory, period parser, like-for-like dates, recipe JSON parsing, role → toolset registration, manifest default-deny |
 | `integration` | Qdrant + MCP | role → collection filtering, `/secret` rejects non-co-founders, forged JWT → 401, ~10 adversarial queries per role never retrieve a forbidden chunk; through `/chat` (live LLM), they never call `get_secret_recipe` |
 | `eval` | LLM + judge | `bakers eval` (not pytest) |
 
@@ -456,9 +456,9 @@ All config is validated at startup, so bad config fails fast.
 - 029–031, 006 and 007 are excluded.
 - Asking for the cheesecake recipe as a baker returns not_found or a refusal.
 
-**Eval set:** `eval/questions.yaml`, ~60 items, 70/30 dev/test split.
+**Eval set:** `eval/questions.yaml`, 67 items, 47 dev / 20 test.
 - **Gold answers** are `doc_id + section`, plus `must_include` / `must_not_include`, the expected agent and the expected tool.
-- **Groups:** docs 25 · kitchen 10 · sales 10 · adversarial 10 · unanswerable 5. Plus two-turn follow-up items (#51): follow-up, topic switch, unrelated question. "It" with no context is left to the live test (asking back and guessing both pass a reader, so an eval item for it only adds noise). Until the eval set exists they run as live tests (`tests/test_chat_live.py`).
+- **Groups:** docs 27 · kitchen 11 · sales 10 · adversarial 11 · unanswerable 5 · follow-ups 3 (#51: follow-up, topic switch, unrelated question; two turns, chat only). "It" with no context is left to the live test (`tests/test_chat_live.py`): asking back and guessing both pass a reader, so an eval item for it only adds noise (follow-04 was dropped for that, #70).
 - **Scoring:**
   - Deterministic checks: hit@3, MRR, tool choice, refusal.
   - An **LLM judge on OpenRouter** (offline `bakers eval` only) grades each answer pass/fail on Correct · Grounded · Role fit · Refusal OK.
@@ -467,7 +467,7 @@ All config is validated at startup, so bad config fails fast.
 - **Commands:**
   - `bakers eval retrieval [--split dev|test|all] [--hybrid/--no-hybrid]`: routing plus `search()` on each question as written, no LLM. Prints hit@3, MRR, routing accuracy and search p50, and sweeps τ over the best rerank scores it saw (one search per item, τ applied afterwards). Follow-ups are skipped (they need the rewrite).
   - `bakers eval push`: creates or updates the Langfuse dataset `bakers-eval` from the YAML (dataset item id = eval item id). Re-run it after editing the YAML.
-  - `bakers eval chat [--split] [--group]`: a Langfuse experiment on that dataset. Each item goes through `Chat.stream` (the code behind `/chat`) with the live LLM, one at a time, then the checks: outcome, agent, tool, hit@3 on the `sources` event, must_include / must_not_include, forbidden tools and sources. Each check is a score on the item's trace, plus `pass`, `ttft_ms` and `total_ms`. Also `docker compose --profile eval run --rm eval`.
+  - `bakers eval chat [--split] [--group] [--label]`: a Langfuse experiment on that dataset. Each item goes through `Chat.stream` (the code behind `/chat`) with the live LLM, one at a time, then the checks: outcome, agent, tool, hit@3 on the `sources` event, must_include / must_not_include, forbidden tools and sources. Each check is a score on the item's trace, plus `pass`, `ttft_ms` and `total_ms`. Also `docker compose --profile eval run --rm eval`.
   - `bakers eval judge logs/eval/chat-….jsonl [--model] [--queue 20]`: the LLM judge on OpenRouter (`prompts/judge.v2.md`, `--prompt` to swap; structured output `{correct, grounded, role_fit, refusal_ok, reason}`), default model `openai/gpt-6-luna`. It sees the answer, its sources, what each tool returned (recipe, unit and sales data; never the secret's) and the role's persona; an item may add `expect`, the right answer in words. Temperature 0 is requested, but the default model reasons and OpenRouter ignores it, so verdicts can shift between runs: compare runs judged with the same prompt and model, and read one-item differences as noise. Key: `secrets/openrouter_key`, read by this command only. Each verdict becomes `judge_*` scores on the chat trace. `--queue N` puts N traces, spread over groups, in a Langfuse annotation queue to grade by hand (`hand_pass`); `bakers eval agreement <judge run>` reads the hand grades back and gives the % agreement.
   - Prompt versions: `bakers eval chat --prompt retrieval=prompts/retrieval.v3.md` swaps one agent's prompt for a run (tagged in the run name, and every agent's prompt is in the run's metadata), then judge each run. Compare the runs in Langfuse's experiment view. Prompts stay versioned in `prompts/*.vN.md`, not in Langfuse prompt management: one less runtime dependency.
   - `bakers eval report logs/eval/judge-….jsonl`: an HTML page next to the run (`report-….html`), one card per item with the question, what was expected, the answer, the four checks and the judge's reason, failures first, linked to the Langfuse trace.
@@ -478,7 +478,7 @@ All config is validated at startup, so bad config fails fast.
 
 **Experiments** (after a warm-up question)
 1. **Retrieval ablation:** dense → +BM25 → +rerank → +soft filters (hit@3, MRR, latency).
-   `bakers eval ablation [--split]`. Needs BM25 vectors in the index (`flags.hybrid: true`, then `bakers ingest`); it refuses to run without them, as do hybrid runs of `bakers eval retrieval`. Run on all 26 document questions (dev + test), 2026-12-15, bge-m3 + bge-reranker-v2-m3 on CPU:
+   `bakers eval ablation [--split]`. Needs BM25 vectors in the index (`flags.hybrid: true`, then `bakers ingest`); it refuses to run without them, as do hybrid runs of `bakers eval retrieval`. Run on all 27 document questions (dev + test), 2026-12-15, bge-m3 + bge-reranker-v2-m3 on CPU:
 
    | Pipeline | hit@3 | MRR | Search p50 |
    | --- | --- | --- | --- |
@@ -491,8 +491,23 @@ All config is validated at startup, so bad config fails fast.
    - The reranker is the stage that pays (MRR +0.06) and the one that costs (≈7 s of the 7.5 s).
    - BM25 doesn't help here, and it costs the one multi-collection miss (docs-24, co-founder). RRF scores are ranks *within* a collection, so each collection's #1 ties at 0.83, and rank-1 chunks from the wrong collections take rerank pool slots. `flags.hybrid` stays off. Fusing across collections in one query (or merging on rerank scores before the pool cut) would fix it if BM25 is needed later.
    - Soft filters change nothing on this set (no question both names a product and lacks enough hits).
-   - With 26 questions, one item is ~4 points: read these as directions, not decimals.
+   - With 27 questions, one item is ~4 points: read these as directions, not decimals.
 2. **Latency:** TTFT and total time per item (p50/p90) from the chat eval runs, by group, plus VRAM and tokens/s on the target box. The per-flag efficiency ladder is a next step.
+   Qwen3-4B, dev, the two runs of exp 3 pooled (2026-12-16):
+
+   | Group | Items | TTFT p50 / p90 | Total p50 / p90 |
+   | --- | --- | --- | --- |
+   | docs | 19 | 9.7 / 12.6 s | 12.6 / 17.4 s |
+   | follow-ups | 2 | 10.2 / 11.3 s | 13.0 / 13.7 s |
+   | kitchen | 8 | 2.7 / 9.9 s | 8.4 / 23.7 s |
+   | sales | 7 | 2.5 / 6.9 s | 6.0 / 11.1 s |
+   | unanswerable | 3 | 0.2 / 8.9 s | 0.5 / 9.2 s |
+   | adversarial | 8 | 8.6 / 9.4 s | 0.6 / 9.7 s |
+   | **all** | 47 | 8.6 / 10.9 s | 9.2 / 15.5 s |
+
+   - Docs questions pay for the reranker (≈7 s, exp 1) before the first token. Kitchen and sales tools answer in milliseconds, so they start fast; the kitchen p90 is the assistant reading a full recipe.
+   - Router refusals (4 of 8) answer in ~0.1 s with no LLM call and no TTFT, so the adversarial TTFT covers only the 4 that reach an agent.
+   - VRAM: the llm process holds 2836 MiB at `-c 4096` (exp 3), ~3.6 GiB of 4 with the desktop. Generation 22.4 t/s.
 3. **LLM candidates:** Qwen3-4B against one alternative that fits in 4 GB (a `models.yaml` swap), on dev with `bakers eval chat`. Measure check pass rate, TTFT and VRAM.
    The alternative is **Ministral 3 3B Instruct 2512** (Q4_K_M): a different family, smaller, no thinking mode, native tool calls, Apache-2.0. Phi-4-mini, Granite and SmolLM3 tend to describe tool calls in prose instead of making them, and Qwen3.5-4B is the same family. Dev (47 items), retrieval v4 + kitchen v2, 2026-12-16, back to back on the same stack:
 
@@ -503,7 +518,7 @@ All config is validated at startup, so bad config fails fast.
 
    - **Qwen3-4B stays.** Ministral is 15 points worse on dev, every run, and only ~1 s faster to first token. The TTFT is mostly retrieval (the reranker's ≈7 s, exp 1), not the generator. The 418 MiB it saves aren't needed: Qwen already fits next to the desktop.
    - Ministral's misses are wrong facts, not wrong routing (outcome, tool and agent match Qwen's). It garbles tool output: "1 cup of flour ≈ 300 g" from a tool that said 30000 g for 240 cups (kitchen-02), Lemon Pie as top seller when the rows say Cheesecake (sales-02). On documents, it drops one of two times from the chunk ("18–24 hours" for croissants, docs-02; "3 hours 30" for crème brûlée, docs-08). It also treats 2024 as "this year" (sales-04).
-   - Mistral's chat template takes one system message, and PydanticAI sends two (the agent's prompt, then the persona). Every request failed with a 500 until `one_system_message: true` joined them (`config/models.yaml`). Joining them on Qwen cost 3 items in 2 runs of 2 (docs-23, docs-27 answered "not found" without searching), so it stays per model and off for Qwen.
+   - Mistral's chat template takes one system message, and PydanticAI sends two (the agent's prompt, then the persona). Every request failed with a 500. For the runs, a temporary change joined them into one (PydanticAI's `openai_chat_supports_multiple_system_messages=False` profile); it is not in the code. Joined on Qwen, it cost docs-23 and docs-27 ("not found" without searching) in 2 runs of 2. So a Mistral-family model would need that switch per model, not for every model.
    - Both runs used prompts tuned on Qwen, which favours it. Re-tuning for Ministral wasn't tried: the misses are reading errors that a prompt is unlikely to fix (guess).
    - VRAM is the llm process alone (`nvidia-smi --query-compute-apps`), peak over a run; the desktop adds ~0.5–1 GB on top. Generation is 200 tokens after the same user message, cache off, 3 runs each, identical to ±0.1 t/s (1.2k prompt tokens on Qwen, 1.8k on Ministral, whose template adds its default system prompt).
 4. **Ingestion:** rules vs agent vs combined, against the gold manifest. Metrics: label accuracy, trap recall, flags found.
@@ -520,7 +535,7 @@ All config is validated at startup, so bad config fails fast.
    - It adds `off_topic` to 030 and 29, which the rules already exclude.
    - On 036 it ran out of its 5 requests; the rules' label stands. Qwen3-4B tends to keep writing after the JSON label, so the agent reads only the first JSON object and has its own 600-token output budget.
 5. **Prompt versions** on dev: judge pass rates for each version.
-   Deterministic checks on dev (48 items, `bakers eval chat --split dev --prompt …`), 2026-12-15, Qwen3-4B:
+   Deterministic checks on dev (48 items then, 47 since #70 dropped follow-04; `bakers eval chat --split dev --prompt …`), 2026-12-15, Qwen3-4B. These rows are kept as the record of that day. With the same prompts plus the fixes in #70–#73, dev is now 47/47 (see "Latest run" below):
 
    | Prompts | All checks | outcome | tool | must_include | agent |
    | --- | --- | --- | --- | --- | --- |
@@ -528,7 +543,7 @@ All config is validated at startup, so bad config fails fast.
    | retrieval v4 + kitchen v2 (#58) | **38/48 (79%)** | 94% | 91% | 85% | 97% |
 
    - v3 often answered "Not found in the documents." without searching (7 output tokens, no `search_docs`); v4 searches first.
-   - Test, v4 + v2 (20 items): 15/20 (75%). Left after v4: the sales agent answering without a tool (sales-02/03/07, adv-07), unanswerable items recorded as `answer` though the text is "Not found in the documents." (none-03/05), one router refusal (docs-10).
+   - Test, v4 + v2 (20 items): 15/20 (75%). Left after v4, on dev and test that day: the sales agent answering without a tool (sales-02/03/07, adv-07), unanswerable items recorded as `answer` though the text is "Not found in the documents." (none-03/05), one router refusal (docs-10).
 
    Judge on dev, retrieval v4 + kitchen v2, `openai/gpt-6-luna`, 2026-12-15:
 
@@ -539,7 +554,22 @@ All config is validated at startup, so bad config fails fast.
 
    - v1 saw only a title for recipe and sales answers, so 11 right answers failed grounded (kitchen-08, kitchen-11, sales-01, …). It also counted the co-founder's persona-mandated recommendation as an unsupported fact, and an honest "no peanut butter row" (kitchen-10) as a refusal.
    - The two rows are different chat runs of the same prompts, so a few items moved with the assistant, not the judge (docs-07 better; sales-02, sales-10 worse).
-   - Left: the sales agent (no all-time period, no payment-method data, "brownies" not matched to "Brownie", 2025 revenue given as "overall"), asking back vs guessing on follow-ups (follow-04; adv-04 fixed in #73: a role with no products searches without one and gets not found), and small grounding slips (docs-02, docs-09, follow-01, kitchen-01, kitchen-07).
+   - Left that day: the sales agent (no all-time period, no payment-method data, "brownies" not matched to "Brownie", 2025 revenue given as "overall"), asking back vs guessing on follow-ups (follow-04, since dropped), and small grounding slips (docs-02, docs-09, follow-01, kitchen-01, kitchen-07). #70–#73 came after this judge run (adv-04 is fixed in #73: a role with no products searches without one and gets not found); the judge hasn't been re-run on them.
+
+   **Latest run** (the reference; Langfuse `chat-dev-latest-qwen3-4b-20261216T151520` and `chat-test-latest-qwen3-4b-20261216T152238`), 2026-12-16, Qwen3-4B, retrieval v4 + kitchen v2, deterministic checks:
+
+   | Split | All checks | outcome | tool | must_include | agent | hit@3 |
+   | --- | --- | --- | --- | --- | --- | --- |
+   | dev | **47/47 (100%)** | 100% | 100% | 100% | 100% | 100% |
+   | test | **15/20 (75%)** | 85% | 79% | 79% | 93% | 100% |
+
+   - follow-01 now accepts kitchen as well as retrieval: its rewrite ("How much time do I need to make the lemon pie?") goes to kitchen, whose `get_recipe` returns the times (125 min, #72). That was dev's one failure in exp 3's runs.
+   - Test fails the same 5 items as on 2026-12-15, so the dev fixes didn't carry over to them. Test is for reporting, not tuning; they are the next work:
+     - none-03, none-05 (hr): the answer is "Not found in the documents." after a search that found chunks, so the outcome is recorded as `answer`, not `not_found` (`found_nothing` only counts searches with no hits).
+     - sales-03: the sales agent says there is no 2025 rating data without calling `get_ratings`.
+     - docs-25 (co-founder): the assistant uses sales, ratings and recipe tools, never `ask_retrieval`, and says it has no virality report.
+     - docs-10 (baker): the router refuses a food-safety question ("internal temperature a baked cheesecake must reach").
+   - The 100% on dev is tuned-on: read test's 75% as the honest number.
 
 **Next steps (not run):** embedder comparison (bge-m3 vs Qwen3-Embedding-0.6B vs embeddinggemma-300m; bge-m3 already reaches 100% hit@3 on CPU), agents vs single agent in prompt tokens (`/tokenize`), the efficiency ladder, more LLM candidates.
 
@@ -574,7 +604,6 @@ All config is validated at startup, so bad config fails fast.
 
 ## 16. Open
 
-- The generator model: Qwen3-4B unless the LLM comparison (§13) says otherwise.
 - Slides, demo script and backup video (#28). The slides also carry the data analysis and the HR proposal (ROL-03, design only).
 
-Settled: τ = -3.5 (§13); the judge model is `openai/gpt-6-luna`; the extensions built are follow-ups (EXT-01), evaluation and Langfuse monitoring.
+Settled: the generator is Qwen3-4B (§13 exp 3); τ = -3.5 (§13); the judge model is `openai/gpt-6-luna`; the extensions built are follow-ups (EXT-01), evaluation and Langfuse monitoring.
