@@ -29,7 +29,6 @@ from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
-from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition
@@ -72,17 +71,10 @@ class Answer:
     usage: RunUsage = field(default_factory=RunUsage, compare=False)  # every agent's, summed
 
 
-def llm(url: str, max_tokens: int, one_system_message: bool = False) -> Model:
-    """The generator on llama-server's OpenAI-compatible API (one model loaded).
-    `one_system_message` joins the agent's prompt and the persona into one system message, for
-    chat templates that reject a second one (Mistral's). Qwen3-4B keeps them apart: joined, it
-    answered docs-23 and docs-27 "not found" without searching, in 2 runs of 2 (SPEC §13)."""
+def llm(url: str, max_tokens: int) -> Model:
+    """The generator on llama-server's OpenAI-compatible API (one model loaded)."""
     provider = OpenAIProvider(base_url=f"{url}/v1", api_key="local")
-    profile = OpenAIModelProfile(
-        openai_chat_supports_multiple_system_messages=not one_system_message
-    )
-    settings = ModelSettings(max_tokens=max_tokens)
-    return OpenAIChatModel("llm", provider=provider, profile=profile, settings=settings)
+    return OpenAIChatModel("llm", provider=provider, settings=ModelSettings(max_tokens=max_tokens))
 
 
 def _room(ctx: RunContext[Turn], needed: int) -> bool:

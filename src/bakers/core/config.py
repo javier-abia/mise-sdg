@@ -187,9 +187,6 @@ class ModelSpec(_Strict):
     revision: str = Field(pattern=r"^[0-9a-f]{40}$")
     file: str = Field(pattern=r"^[\w.-]+\.gguf$")
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    # The chat template takes one system message only (Mistral's): the agent's prompt and the
-    # persona are joined into it (SPEC §13, LLM candidates). Only read for the llm.
-    one_system_message: bool = False
 
 
 class ModelsFile(_Strict):
