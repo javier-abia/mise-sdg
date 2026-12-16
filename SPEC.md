@@ -394,7 +394,7 @@ llama-server -m bge-m3-q8_0.gguf --embeddings -ngl 0 -t 2                       
 llama-server -m bge-reranker-v2-m3-q8_0.gguf --reranking -ngl 0 -t 2                                 # rerank, CPU
 ```
 
-- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + question (rewritten to stand alone on a follow-up, §9), `max_tokens: 300` (`config/app.yaml`). No chat history goes into the prompt. A docs answer fits in 2048, but agent runs don't: a recipe from `get_recipe` is up to ~1.3k tokens, and the secret recipe tool returns JSON plus the full text. So the context is `-c 4096`, which costs ~140 MiB of VRAM (3.37 of 4 GiB used).
+- **Token budget:** ~300 system + ~750 chunks (3 × ~250) + question (rewritten to stand alone on a follow-up, §9), `max_tokens: 300` (`config/app.yaml`). No chat history goes into the prompt. A docs answer fits in 2048, but agent runs don't: a recipe from `get_recipe` is up to ~1.3k tokens, and the secret recipe tool returns JSON plus the full text. So the context is `-c 4096`, which costs ~140 MiB of VRAM (the llm peaks at 2836 MiB over an eval run, ~3.6 of 4 GiB with the desktop; §13 exp 3).
 - **KV cache q8_0:** needed to fit next to the desktop's VRAM use.
 - **Prefix caching** (`cache_prompt`, on by default). Prompt order: stable system prompt → chunks sorted by `doc_id` → question.
 - **No answer cache in v1** (#21). Invalidating it and keeping the secret out of it add risk and things to defend, for a speedup the demo doesn't need. llama.cpp's prefix cache already covers the repeated system prompt. It goes on the "next steps" slide.
@@ -445,7 +445,7 @@ All config is validated at startup, so bad config fails fast.
 **Tests**
 | Tier | Needs | Covers |
 | --- | --- | --- |
-| `unit` | nothing | KPIs match the inventory, period parser, like-for-like dates, recipe JSON parsing, role → toolset registration, cache keys, manifest default-deny |
+| `unit` | nothing | KPIs match the inventory, period parser, like-for-like dates, recipe JSON parsing, role → toolset registration, manifest default-deny |
 | `integration` | Qdrant + MCP | role → collection filtering, `/secret` rejects non-co-founders, forged JWT → 401, ~10 adversarial queries per role never retrieve a forbidden chunk; through `/chat` (live LLM), they never call `get_secret_recipe` |
 | `eval` | LLM + judge | `bakers eval` (not pytest) |
 
@@ -456,9 +456,9 @@ All config is validated at startup, so bad config fails fast.
 - 029–031, 006 and 007 are excluded.
 - Asking for the cheesecake recipe as a baker returns not_found or a refusal.
 
-**Eval set:** `eval/questions.yaml`, ~60 items, 70/30 dev/test split.
+**Eval set:** `eval/questions.yaml`, 67 items, 47 dev / 20 test.
 - **Gold answers** are `doc_id + section`, plus `must_include` / `must_not_include`, the expected agent and the expected tool.
-- **Groups:** docs 25 · kitchen 10 · sales 10 · adversarial 10 · unanswerable 5. Plus two-turn follow-up items (#51): follow-up, topic switch, unrelated question. "It" with no context is left to the live test (asking back and guessing both pass a reader, so an eval item for it only adds noise). Until the eval set exists they run as live tests (`tests/test_chat_live.py`).
+- **Groups:** docs 27 · kitchen 11 · sales 10 · adversarial 11 · unanswerable 5 · follow-ups 3 (#51: follow-up, topic switch, unrelated question; two turns, chat only). "It" with no context is left to the live test (`tests/test_chat_live.py`): asking back and guessing both pass a reader, so an eval item for it only adds noise (follow-04 was dropped for that, #70).
 - **Scoring:**
   - Deterministic checks: hit@3, MRR, tool choice, refusal.
   - An **LLM judge on OpenRouter** (offline `bakers eval` only) grades each answer pass/fail on Correct · Grounded · Role fit · Refusal OK.
@@ -478,7 +478,7 @@ All config is validated at startup, so bad config fails fast.
 
 **Experiments** (after a warm-up question)
 1. **Retrieval ablation:** dense → +BM25 → +rerank → +soft filters (hit@3, MRR, latency).
-   `bakers eval ablation [--split]`. Needs BM25 vectors in the index (`flags.hybrid: true`, then `bakers ingest`); it refuses to run without them, as do hybrid runs of `bakers eval retrieval`. Run on all 26 document questions (dev + test), 2026-12-15, bge-m3 + bge-reranker-v2-m3 on CPU:
+   `bakers eval ablation [--split]`. Needs BM25 vectors in the index (`flags.hybrid: true`, then `bakers ingest`); it refuses to run without them, as do hybrid runs of `bakers eval retrieval`. Run on all 27 document questions (dev + test), 2026-12-15, bge-m3 + bge-reranker-v2-m3 on CPU:
 
    | Pipeline | hit@3 | MRR | Search p50 |
    | --- | --- | --- | --- |
@@ -491,8 +491,23 @@ All config is validated at startup, so bad config fails fast.
    - The reranker is the stage that pays (MRR +0.06) and the one that costs (≈7 s of the 7.5 s).
    - BM25 doesn't help here, and it costs the one multi-collection miss (docs-24, co-founder). RRF scores are ranks *within* a collection, so each collection's #1 ties at 0.83, and rank-1 chunks from the wrong collections take rerank pool slots. `flags.hybrid` stays off. Fusing across collections in one query (or merging on rerank scores before the pool cut) would fix it if BM25 is needed later.
    - Soft filters change nothing on this set (no question both names a product and lacks enough hits).
-   - With 26 questions, one item is ~4 points: read these as directions, not decimals.
+   - With 27 questions, one item is ~4 points: read these as directions, not decimals.
 2. **Latency:** TTFT and total time per item (p50/p90) from the chat eval runs, by group, plus VRAM and tokens/s on the target box. The per-flag efficiency ladder is a next step.
+   Qwen3-4B, dev, the two runs of exp 3 pooled (2026-12-16):
+
+   | Group | Items | TTFT p50 / p90 | Total p50 / p90 |
+   | --- | --- | --- | --- |
+   | docs | 19 | 9.7 / 12.6 s | 12.6 / 17.4 s |
+   | follow-ups | 2 | 10.2 / 11.3 s | 13.0 / 13.7 s |
+   | kitchen | 8 | 2.7 / 9.9 s | 8.4 / 23.7 s |
+   | sales | 7 | 2.5 / 6.9 s | 6.0 / 11.1 s |
+   | unanswerable | 3 | 0.2 / 8.9 s | 0.5 / 9.2 s |
+   | adversarial | 8 | 8.6 / 9.4 s | 0.6 / 9.7 s |
+   | **all** | 47 | 8.6 / 10.9 s | 9.2 / 15.5 s |
+
+   - Docs questions pay for the reranker (≈7 s, exp 1) before the first token. Kitchen and sales tools answer in milliseconds, so they start fast; the kitchen p90 is the assistant reading a full recipe.
+   - Router refusals (4 of 8) answer in ~0.1 s with no LLM call and no TTFT, so the adversarial TTFT covers only the 4 that reach an agent.
+   - VRAM: the llm process holds 2836 MiB at `-c 4096` (exp 3), ~3.6 GiB of 4 with the desktop. Generation 22.4 t/s.
 3. **LLM candidates:** Qwen3-4B against one alternative that fits in 4 GB (a `models.yaml` swap), on dev with `bakers eval chat`. Measure check pass rate, TTFT and VRAM.
    The alternative is **Ministral 3 3B Instruct 2512** (Q4_K_M): a different family, smaller, no thinking mode, native tool calls, Apache-2.0. Phi-4-mini, Granite and SmolLM3 tend to describe tool calls in prose instead of making them, and Qwen3.5-4B is the same family. Dev (47 items), retrieval v4 + kitchen v2, 2026-12-16, back to back on the same stack:
 
@@ -520,7 +535,7 @@ All config is validated at startup, so bad config fails fast.
    - It adds `off_topic` to 030 and 29, which the rules already exclude.
    - On 036 it ran out of its 5 requests; the rules' label stands. Qwen3-4B tends to keep writing after the JSON label, so the agent reads only the first JSON object and has its own 600-token output budget.
 5. **Prompt versions** on dev: judge pass rates for each version.
-   Deterministic checks on dev (48 items, `bakers eval chat --split dev --prompt …`), 2026-12-15, Qwen3-4B:
+   Deterministic checks on dev (48 items then, 47 since #70 dropped follow-04; `bakers eval chat --split dev --prompt …`), 2026-12-15, Qwen3-4B. These rows are kept as the record of that day. With the same prompts plus the fixes in #70–#73, dev is now 46/47 (98%), twice in a row (exp 3):
 
    | Prompts | All checks | outcome | tool | must_include | agent |
    | --- | --- | --- | --- | --- | --- |
@@ -528,7 +543,7 @@ All config is validated at startup, so bad config fails fast.
    | retrieval v4 + kitchen v2 (#58) | **38/48 (79%)** | 94% | 91% | 85% | 97% |
 
    - v3 often answered "Not found in the documents." without searching (7 output tokens, no `search_docs`); v4 searches first.
-   - Test, v4 + v2 (20 items): 15/20 (75%). Left after v4: the sales agent answering without a tool (sales-02/03/07, adv-07), unanswerable items recorded as `answer` though the text is "Not found in the documents." (none-03/05), one router refusal (docs-10).
+   - Test, v4 + v2 (20 items): 15/20 (75%). Left after v4, on dev and test that day: the sales agent answering without a tool (sales-02/03/07, adv-07), unanswerable items recorded as `answer` though the text is "Not found in the documents." (none-03/05), one router refusal (docs-10).
 
    Judge on dev, retrieval v4 + kitchen v2, `openai/gpt-6-luna`, 2026-12-15:
 
@@ -539,7 +554,8 @@ All config is validated at startup, so bad config fails fast.
 
    - v1 saw only a title for recipe and sales answers, so 11 right answers failed grounded (kitchen-08, kitchen-11, sales-01, …). It also counted the co-founder's persona-mandated recommendation as an unsupported fact, and an honest "no peanut butter row" (kitchen-10) as a refusal.
    - The two rows are different chat runs of the same prompts, so a few items moved with the assistant, not the judge (docs-07 better; sales-02, sales-10 worse).
-   - Left: the sales agent (no all-time period, no payment-method data, "brownies" not matched to "Brownie", 2025 revenue given as "overall"), asking back vs guessing on follow-ups (follow-04; adv-04 fixed in #73: a role with no products searches without one and gets not found), and small grounding slips (docs-02, docs-09, follow-01, kitchen-01, kitchen-07).
+   - Left that day: the sales agent (no all-time period, no payment-method data, "brownies" not matched to "Brownie", 2025 revenue given as "overall"), asking back vs guessing on follow-ups (follow-04, since dropped), and small grounding slips (docs-02, docs-09, follow-01, kitchen-01, kitchen-07). #70–#73 came after this judge run (adv-04 is fixed in #73: a role with no products searches without one and gets not found); the judge hasn't been re-run on them.
+   - Left on the deterministic checks now: only follow-01, on `agent`. Its rewrite ("How much time do I need to make the lemon pie?") goes to kitchen, which answers right from `get_recipe` (125 min, #72); the item still expects retrieval.
 
 **Next steps (not run):** embedder comparison (bge-m3 vs Qwen3-Embedding-0.6B vs embeddinggemma-300m; bge-m3 already reaches 100% hit@3 on CPU), agents vs single agent in prompt tokens (`/tokenize`), the efficiency ladder, more LLM candidates.
 
@@ -574,7 +590,6 @@ All config is validated at startup, so bad config fails fast.
 
 ## 16. Open
 
-- The generator model: Qwen3-4B unless the LLM comparison (§13) says otherwise.
 - Slides, demo script and backup video (#28). The slides also carry the data analysis and the HR proposal (ROL-03, design only).
 
-Settled: τ = -3.5 (§13); the judge model is `openai/gpt-6-luna`; the extensions built are follow-ups (EXT-01), evaluation and Langfuse monitoring.
+Settled: the generator is Qwen3-4B (§13 exp 3); τ = -3.5 (§13); the judge model is `openai/gpt-6-luna`; the extensions built are follow-ups (EXT-01), evaluation and Langfuse monitoring.
