@@ -416,7 +416,7 @@ All config is validated at startup, so bad config fails fast.
 
 **Package:** `src/bakers/{core,api,agents,mcp,ingest,sales,kitchen,eval,ui}`, Python 3.12, managed with uv.
 **CLI:** `bakers ingest | eval | models pull | secrets init`.
-- `models pull` reads `config/models.yaml` (HF repo, file, revision, sha256) and downloads into `models/` (git-ignored). The llm entry may add `one_system_message: true` for chat templates that take a single system message (Mistral's; §13 exp 3).
+- `models pull` reads `config/models.yaml` (HF repo, file, revision, sha256) and downloads into `models/` (git-ignored).
 - Before the demo: `docker compose ps` all healthy, `/ready`, then one question per role by hand (it also warms the router and llama-server's prompt cache). A `bakers doctor` command is a next step.
 
 **Compose:** one `bakers` image (a different `command` per service) plus the llama.cpp `server-cuda` image (CUDA 12, pinned; **never** `cuda13`).
@@ -503,7 +503,7 @@ All config is validated at startup, so bad config fails fast.
 
    - **Qwen3-4B stays.** Ministral is 15 points worse on dev, every run, and only ~1 s faster to first token. The TTFT is mostly retrieval (the reranker's ≈7 s, exp 1), not the generator. The 418 MiB it saves aren't needed: Qwen already fits next to the desktop.
    - Ministral's misses are wrong facts, not wrong routing (outcome, tool and agent match Qwen's). It garbles tool output: "1 cup of flour ≈ 300 g" from a tool that said 30000 g for 240 cups (kitchen-02), Lemon Pie as top seller when the rows say Cheesecake (sales-02). On documents, it drops one of two times from the chunk ("18–24 hours" for croissants, docs-02; "3 hours 30" for crème brûlée, docs-08). It also treats 2024 as "this year" (sales-04).
-   - Mistral's chat template takes one system message, and PydanticAI sends two (the agent's prompt, then the persona). Every request failed with a 500 until `one_system_message: true` joined them (`config/models.yaml`). Joining them on Qwen cost 3 items in 2 runs of 2 (docs-23, docs-27 answered "not found" without searching), so it stays per model and off for Qwen.
+   - Mistral's chat template takes one system message, and PydanticAI sends two (the agent's prompt, then the persona). Every request failed with a 500. For the runs, a temporary change joined them into one (PydanticAI's `openai_chat_supports_multiple_system_messages=False` profile); it is not in the code. Joined on Qwen, it cost docs-23 and docs-27 ("not found" without searching) in 2 runs of 2. So a Mistral-family model would need that switch per model, not for every model.
    - Both runs used prompts tuned on Qwen, which favours it. Re-tuning for Ministral wasn't tried: the misses are reading errors that a prompt is unlikely to fix (guess).
    - VRAM is the llm process alone (`nvidia-smi --query-compute-apps`), peak over a run; the desktop adds ~0.5–1 GB on top. Generation is 200 tokens after the same user message, cache off, 3 runs each, identical to ±0.1 t/s (1.2k prompt tokens on Qwen, 1.8k on Ministral, whose template adds its default system prompt).
 4. **Ingestion:** rules vs agent vs combined, against the gold manifest. Metrics: label accuracy, trap recall, flags found.
