@@ -416,7 +416,7 @@ All config is validated at startup, so bad config fails fast.
 
 **Package:** `src/bakers/{core,api,agents,mcp,ingest,sales,kitchen,eval,ui}`, Python 3.12, managed with uv.
 **CLI:** `bakers ingest | eval | models pull | secrets init`.
-- `models pull` reads `config/models.yaml` (HF repo, file, revision, sha256) and downloads into `models/` (git-ignored).
+- `models pull` reads `config/models.yaml` (HF repo, file, revision, sha256) and downloads into `models/` (git-ignored). The llm entry may add `one_system_message: true` for chat templates that take a single system message (Mistral's; §13 exp 3).
 - Before the demo: `docker compose ps` all healthy, `/ready`, then one question per role by hand (it also warms the router and llama-server's prompt cache). A `bakers doctor` command is a next step.
 
 **Compose:** one `bakers` image (a different `command` per service) plus the llama.cpp `server-cuda` image (CUDA 12, pinned; **never** `cuda13`).
@@ -494,6 +494,18 @@ All config is validated at startup, so bad config fails fast.
    - With 26 questions, one item is ~4 points: read these as directions, not decimals.
 2. **Latency:** TTFT and total time per item (p50/p90) from the chat eval runs, by group, plus VRAM and tokens/s on the target box. The per-flag efficiency ladder is a next step.
 3. **LLM candidates:** Qwen3-4B against one alternative that fits in 4 GB (a `models.yaml` swap), on dev with `bakers eval chat`. Measure check pass rate, TTFT and VRAM.
+   The alternative is **Ministral 3 3B Instruct 2512** (Q4_K_M): a different family, smaller, no thinking mode, native tool calls, Apache-2.0. Phi-4-mini, Granite and SmolLM3 tend to describe tool calls in prose instead of making them, and Qwen3.5-4B is the same family. Dev (47 items), retrieval v4 + kitchen v2, 2026-12-16, back to back on the same stack:
+
+   | Generator | All checks (per run) | must_include | TTFT p50 / p90 | Total p50 / p90 | VRAM (llm) | Generation |
+   | --- | --- | --- | --- | --- | --- | --- |
+   | **Qwen3-4B-Instruct-2507** | **46, 46 / 47 (98%)** | 100% | 8.6 / 10.9 s | 9.2 / 15.5 s | 2836 MiB | 22.4 t/s |
+   | Ministral 3 3B | 39, 40, 38 / 47 (83%) | 79–82% | 7.3 / 10.1 s | 9.0 / 12.8 s | 2418 MiB | 26.7 t/s |
+
+   - **Qwen3-4B stays.** Ministral is 15 points worse on dev, every run, and only ~1 s faster to first token. The TTFT is mostly retrieval (the reranker's ≈7 s, exp 1), not the generator. The 418 MiB it saves aren't needed: Qwen already fits next to the desktop.
+   - Ministral's misses are wrong facts, not wrong routing (outcome, tool and agent match Qwen's). It garbles tool output: "1 cup of flour ≈ 300 g" from a tool that said 30000 g for 240 cups (kitchen-02), Lemon Pie as top seller when the rows say Cheesecake (sales-02). On documents, it drops one of two times from the chunk ("18–24 hours" for croissants, docs-02; "3 hours 30" for crème brûlée, docs-08). It also treats 2024 as "this year" (sales-04).
+   - Mistral's chat template takes one system message, and PydanticAI sends two (the agent's prompt, then the persona). Every request failed with a 500 until `one_system_message: true` joined them (`config/models.yaml`). Joining them on Qwen cost 3 items in 2 runs of 2 (docs-23, docs-27 answered "not found" without searching), so it stays per model and off for Qwen.
+   - Both runs used prompts tuned on Qwen, which favours it. Re-tuning for Ministral wasn't tried: the misses are reading errors that a prompt is unlikely to fix (guess).
+   - VRAM is the llm process alone (`nvidia-smi --query-compute-apps`), peak over a run; the desktop adds ~0.5–1 GB on top. Generation is 200 tokens after the same user message, cache off, 3 runs each, identical to ±0.1 t/s (1.2k prompt tokens on Qwen, 1.8k on Ministral, whose template adds its default system prompt).
 4. **Ingestion:** rules vs agent vs combined, against the gold manifest. Metrics: label accuracy, trap recall, flags found.
    `bakers eval labelling`, 2026-12-15, Qwen3-4B (35 files; the secret one is never shown to the agent):
 
