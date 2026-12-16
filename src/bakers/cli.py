@@ -228,7 +228,11 @@ def ask(
         return
     # Same token the API will issue at login: the MCP server checks it on every call.
     token = issue_token((s.secrets_dir / "jwt_secret").read_bytes(), Identity(user, role))
-    agents = build_agents(cfg, cfg.roles[role], llm(s.llm_url, cfg.app.max_tokens))
+    agents = build_agents(
+        cfg,
+        cfg.roles[role],
+        llm(s.llm_url, cfg.app.max_tokens, cfg.models["llm"].one_system_message),
+    )
     answer = asyncio.run(
         run(agents, route.agent, question, token, cfg.roles[role].persona, cfg.app.max_llm_requests)
     )
@@ -378,7 +382,9 @@ def eval_labelling(
     rules = {d.path.name: label(d, vocab) for d in docs}
     rows = {"rules": score(rules, cfg.manifest)}
     if agent:
-        model = ia.build(llm(cfg.settings.llm_url, cfg.app.max_tokens))
+        model = ia.build(
+            llm(cfg.settings.llm_url, cfg.app.max_tokens, cfg.models["llm"].one_system_message)
+        )
         agent_labels, combined = {}, {}
         failed: list[str] = []
         out = _out(cfg, "labelling")
@@ -473,7 +479,12 @@ def eval_chat(
     out = _out(cfg, f"chat-{split}{tag}")
     log = out.with_suffix(".api.jsonl")
     router = Router(cfg.agents, cfg.router, Embedder(s.embed_url))
-    chat = Chat(cfg, llm(s.llm_url, cfg.app.max_tokens), lambda: router, JsonLines(log))
+    chat = Chat(
+        cfg,
+        llm(s.llm_url, cfg.app.max_tokens, cfg.models["llm"].one_system_message),
+        lambda: router,
+        JsonLines(log),
+    )
     run_name = out.stem  # chat-<split>[-<prompt tags>]-<stamp>
     prompts = {n: str(a.prompt) for n, a in cfg.agents.items()}
     meta = {"split": split, "group": group or "all", "llm": cfg.models["llm"].file} | prompts

@@ -59,7 +59,7 @@ def chat(
     log = tmp_path_factory.mktemp("api") / "api.jsonl"
     router = Router(repo_cfg.agents, repo_cfg.router, Embedder(s.embed_url))
     with serve(build_app(repo_cfg, deps)) as mcp_url:
-        model = llm(s.llm_url, repo_cfg.app.max_tokens)
+        model = llm(s.llm_url, repo_cfg.app.max_tokens, repo_cfg.models["llm"].one_system_message)
         yield Chat(repo_cfg, model, lambda: router, JsonLines(log), mcp_url), log
 
 

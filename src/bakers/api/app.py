@@ -140,7 +140,7 @@ def default_app(cfg: Config) -> FastAPI:
     tracing.setup(s, environment="production", required=False)  # only with its keys
     chat = Chat(
         cfg,
-        llm(s.llm_url, cfg.app.max_tokens),
+        llm(s.llm_url, cfg.app.max_tokens, cfg.models["llm"].one_system_message),
         lambda: Router(cfg.agents, cfg.router, Embedder(s.embed_url)),
         JsonLines(s.logs_dir / "api.jsonl"),
     )

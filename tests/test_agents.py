@@ -7,14 +7,20 @@ model could call: a tool a role lacks must never be offered.
 import asyncio
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import Any
 
 import pytest
 from conftest import serve, token
+from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
 from test_mcp import JWT, deps  # noqa: F401 (fixture)
 
-from bakers.agents.build import Answer, build_agents, run
+from bakers.agents.build import Answer, build_agents, llm, run
 from bakers.core.config import Config
 from bakers.mcp.server import Deps, build_app
 
@@ -193,3 +199,26 @@ def test_assistant_calls_sales_and_kitchen_tools_itself(repo_cfg: Config, mcp_ur
     answer = asyncio.run(run(agents, "assistant", "q", token(JWT, "cofounder"), role.persona, 5))
     assert answer == Answer("answer", "assistant", partial=False, delegations=[])
     assert len(script.offered) == 3
+
+
+@pytest.mark.parametrize("one", [False, True])
+def test_one_system_message_joins_prompt_and_persona(repo_cfg: Config, one: bool) -> None:
+    """Mistral's chat template rejects a second system message (SPEC §13, LLM candidates)."""
+    seen: list[list[dict[str, Any]]] = []
+
+    async def completions(request: Request) -> JSONResponse:
+        seen.append((await request.json())["messages"])
+        message = {"role": "assistant", "content": "ok"}
+        choice = {"index": 0, "message": message, "finish_reason": "stop"}
+        body = {"id": "x", "object": "chat.completion", "created": 0, "model": "llm"}
+        return JSONResponse(body | {"choices": [choice]})
+
+    app = Starlette(routes=[Route("/v1/chat/completions", completions, methods=["POST"])])
+    role = repo_cfg.roles["baker"]
+    with serve(app) as url:
+        agent = Agent(llm(url, 50, one_system_message=one), instructions="agent prompt")
+        asyncio.run(agent.run("q", instructions=role.persona.read_text()))
+    system = [m["content"] for m in seen[0] if m["role"] == "system"]
+    assert len(system) == (1 if one else 2)
+    assert "agent prompt" in system[0]
+    assert role.persona.read_text().strip() in system[-1]
