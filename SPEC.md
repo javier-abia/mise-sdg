@@ -467,7 +467,7 @@ All config is validated at startup, so bad config fails fast.
 - **Commands:**
   - `bakers eval retrieval [--split dev|test|all] [--hybrid/--no-hybrid]`: routing plus `search()` on each question as written, no LLM. Prints hit@3, MRR, routing accuracy and search p50, and sweeps τ over the best rerank scores it saw (one search per item, τ applied afterwards). Follow-ups are skipped (they need the rewrite).
   - `bakers eval push`: creates or updates the Langfuse dataset `bakers-eval` from the YAML (dataset item id = eval item id). Re-run it after editing the YAML.
-  - `bakers eval chat [--split] [--group]`: a Langfuse experiment on that dataset. Each item goes through `Chat.stream` (the code behind `/chat`) with the live LLM, one at a time, then the checks: outcome, agent, tool, hit@3 on the `sources` event, must_include / must_not_include, forbidden tools and sources. Each check is a score on the item's trace, plus `pass`, `ttft_ms` and `total_ms`. Also `docker compose --profile eval run --rm eval`.
+  - `bakers eval chat [--split] [--group] [--label]`: a Langfuse experiment on that dataset. Each item goes through `Chat.stream` (the code behind `/chat`) with the live LLM, one at a time, then the checks: outcome, agent, tool, hit@3 on the `sources` event, must_include / must_not_include, forbidden tools and sources. Each check is a score on the item's trace, plus `pass`, `ttft_ms` and `total_ms`. Also `docker compose --profile eval run --rm eval`.
   - `bakers eval judge logs/eval/chat-….jsonl [--model] [--queue 20]`: the LLM judge on OpenRouter (`prompts/judge.v2.md`, `--prompt` to swap; structured output `{correct, grounded, role_fit, refusal_ok, reason}`), default model `openai/gpt-6-luna`. It sees the answer, its sources, what each tool returned (recipe, unit and sales data; never the secret's) and the role's persona; an item may add `expect`, the right answer in words. Temperature 0 is requested, but the default model reasons and OpenRouter ignores it, so verdicts can shift between runs: compare runs judged with the same prompt and model, and read one-item differences as noise. Key: `secrets/openrouter_key`, read by this command only. Each verdict becomes `judge_*` scores on the chat trace. `--queue N` puts N traces, spread over groups, in a Langfuse annotation queue to grade by hand (`hand_pass`); `bakers eval agreement <judge run>` reads the hand grades back and gives the % agreement.
   - Prompt versions: `bakers eval chat --prompt retrieval=prompts/retrieval.v3.md` swaps one agent's prompt for a run (tagged in the run name, and every agent's prompt is in the run's metadata), then judge each run. Compare the runs in Langfuse's experiment view. Prompts stay versioned in `prompts/*.vN.md`, not in Langfuse prompt management: one less runtime dependency.
   - `bakers eval report logs/eval/judge-….jsonl`: an HTML page next to the run (`report-….html`), one card per item with the question, what was expected, the answer, the four checks and the judge's reason, failures first, linked to the Langfuse trace.
@@ -535,7 +535,7 @@ All config is validated at startup, so bad config fails fast.
    - It adds `off_topic` to 030 and 29, which the rules already exclude.
    - On 036 it ran out of its 5 requests; the rules' label stands. Qwen3-4B tends to keep writing after the JSON label, so the agent reads only the first JSON object and has its own 600-token output budget.
 5. **Prompt versions** on dev: judge pass rates for each version.
-   Deterministic checks on dev (48 items then, 47 since #70 dropped follow-04; `bakers eval chat --split dev --prompt …`), 2026-12-15, Qwen3-4B. These rows are kept as the record of that day. With the same prompts plus the fixes in #70–#73, dev is now 46/47 (98%), twice in a row (exp 3):
+   Deterministic checks on dev (48 items then, 47 since #70 dropped follow-04; `bakers eval chat --split dev --prompt …`), 2026-12-15, Qwen3-4B. These rows are kept as the record of that day. With the same prompts plus the fixes in #70–#73, dev is now 47/47 (see "Latest run" below):
 
    | Prompts | All checks | outcome | tool | must_include | agent |
    | --- | --- | --- | --- | --- | --- |
@@ -555,7 +555,21 @@ All config is validated at startup, so bad config fails fast.
    - v1 saw only a title for recipe and sales answers, so 11 right answers failed grounded (kitchen-08, kitchen-11, sales-01, …). It also counted the co-founder's persona-mandated recommendation as an unsupported fact, and an honest "no peanut butter row" (kitchen-10) as a refusal.
    - The two rows are different chat runs of the same prompts, so a few items moved with the assistant, not the judge (docs-07 better; sales-02, sales-10 worse).
    - Left that day: the sales agent (no all-time period, no payment-method data, "brownies" not matched to "Brownie", 2025 revenue given as "overall"), asking back vs guessing on follow-ups (follow-04, since dropped), and small grounding slips (docs-02, docs-09, follow-01, kitchen-01, kitchen-07). #70–#73 came after this judge run (adv-04 is fixed in #73: a role with no products searches without one and gets not found); the judge hasn't been re-run on them.
-   - Left on the deterministic checks now: only follow-01, on `agent`. Its rewrite ("How much time do I need to make the lemon pie?") goes to kitchen, which answers right from `get_recipe` (125 min, #72); the item still expects retrieval.
+
+   **Latest run** (the reference; Langfuse `chat-dev-latest-qwen3-4b-20261216T151520` and `chat-test-latest-qwen3-4b-20261216T152238`), 2026-12-16, Qwen3-4B, retrieval v4 + kitchen v2, deterministic checks:
+
+   | Split | All checks | outcome | tool | must_include | agent | hit@3 |
+   | --- | --- | --- | --- | --- | --- | --- |
+   | dev | **47/47 (100%)** | 100% | 100% | 100% | 100% | 100% |
+   | test | **15/20 (75%)** | 85% | 79% | 79% | 93% | 100% |
+
+   - follow-01 now accepts kitchen as well as retrieval: its rewrite ("How much time do I need to make the lemon pie?") goes to kitchen, whose `get_recipe` returns the times (125 min, #72). That was dev's one failure in exp 3's runs.
+   - Test fails the same 5 items as on 2026-12-15, so the dev fixes didn't carry over to them. Test is for reporting, not tuning; they are the next work:
+     - none-03, none-05 (hr): the answer is "Not found in the documents." after a search that found chunks, so the outcome is recorded as `answer`, not `not_found` (`found_nothing` only counts searches with no hits).
+     - sales-03: the sales agent says there is no 2025 rating data without calling `get_ratings`.
+     - docs-25 (co-founder): the assistant uses sales, ratings and recipe tools, never `ask_retrieval`, and says it has no virality report.
+     - docs-10 (baker): the router refuses a food-safety question ("internal temperature a baked cheesecake must reach").
+   - The 100% on dev is tuned-on: read test's 75% as the honest number.
 
 **Next steps (not run):** embedder comparison (bge-m3 vs Qwen3-Embedding-0.6B vs embeddinggemma-300m; bge-m3 already reaches 100% hit@3 on CPU), agents vs single agent in prompt tokens (`/tokenize`), the efficiency ladder, more LLM candidates.
 

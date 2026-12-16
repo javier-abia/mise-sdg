@@ -455,6 +455,10 @@ def eval_chat(
         list[str] | None,
         typer.Option(help="Swap an agent's prompt for this run: agent=path (repeatable)."),
     ] = None,
+    label: Annotated[
+        str | None,
+        typer.Option(help="Added to the run's file and Langfuse names."),
+    ] = None,
 ) -> None:
     """Each item through /chat's whole path with the live LLM, then the deterministic checks.
     Needs the full stack (llm, embed, rerank, Qdrant, mcp)."""
@@ -470,11 +474,12 @@ def eval_chat(
     assert lf is not None
     items = _items(cfg, split, group)
     tag = "".join(f"-{Path(p.split('=', 1)[1]).stem}" for p in prompt or [])
+    tag += f"-{label}" if label else ""
     out = _out(cfg, f"chat-{split}{tag}")
     log = out.with_suffix(".api.jsonl")
     router = Router(cfg.agents, cfg.router, Embedder(s.embed_url))
     chat = Chat(cfg, llm(s.llm_url, cfg.app.max_tokens), lambda: router, JsonLines(log))
-    run_name = out.stem  # chat-<split>[-<prompt tags>]-<stamp>
+    run_name = out.stem  # chat-<split>[-<prompt tags>][-<label>]-<stamp>
     prompts = {n: str(a.prompt) for n, a in cfg.agents.items()}
     meta = {"split": split, "group": group or "all", "llm": cfg.models["llm"].file} | prompts
     typer.echo(f"{len(items)} items ({split}) → {out}, Langfuse run {run_name}")
