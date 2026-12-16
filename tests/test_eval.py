@@ -228,6 +228,15 @@ def test_judge_grades_with_a_structured_verdict(tmp_path: Path) -> None:
     assert judge.pass_rates([g])["pass"] == (0, 1)
 
 
+def test_judge_skips_items_removed_from_the_set() -> None:
+    from pydantic_ai.models.test import TestModel
+
+    from bakers.eval import judge
+
+    j = judge.Judge(TestModel(), REPO / "prompts/judge.v1.md")
+    assert judge.grade(j, {}, [cres(id="gone", answer="a")]) == []
+
+
 def test_judge_prompt_carries_the_reference_not_the_checks() -> None:
     from bakers.eval import judge
 
