@@ -138,7 +138,7 @@ def grade(
     async def go() -> list[Graded]:
         out = []
         for r in results:
-            if r.answer == REDACTED:
+            if r.answer == REDACTED or r.id not in items:  # redacted, or since removed
                 continue
             try:
                 g = Graded(

@@ -598,7 +598,9 @@ def eval_judge(
 @eval_app.command("report")
 def eval_report(
     ctx: typer.Context,
-    judged: Annotated[Path, typer.Argument(help="The judge run: logs/eval/judge-*.jsonl.")],
+    judged: Annotated[
+        Path, typer.Argument(help="The judge run (logs/eval/judge-*.jsonl) or its chat run.")
+    ],
 ) -> None:
     """A readable HTML report of a judge run: question, expected, answer, checks and the
     judge's reason, one card each. Written next to the run as report-*.html."""
@@ -606,6 +608,12 @@ def eval_report(
     from bakers.eval.report import render
 
     cfg: Config = ctx.obj
+    if judged.name.startswith("chat-"):
+        judged = judged.with_name(judged.name.replace("chat-", "judge-", 1))
+    if not judged.is_file():
+        chat = judged.with_name(judged.name.replace("judge-", "chat-", 1))
+        typer.secho(f"{judged} missing: run `bakers eval judge {chat}` first", fg="red", err=True)
+        raise typer.Exit(1)
     results = judged.with_name(judged.name.replace("judge-", "chat-", 1))
     if not results.is_file():
         typer.secho(f"{results} missing: the report needs the chat run too", fg="red", err=True)
