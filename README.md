@@ -3,6 +3,69 @@
 [![CI](https://github.com/javier-abia/mise-sdg/actions/workflows/ci.yml/badge.svg)](https://github.com/javier-abia/mise-sdg/actions/workflows/ci.yml)
 
 Role-aware "talk with your data" assistant for a bakery (SDG Group GenAI technical test).
+Each of four roles asks questions in plain English about recipes, sales and company documents, and
+gets a streamed answer that cites its sources. Everything runs locally on a 4 GB GPU.
+
+**Mise** is the product, `bakers` the Python package and CLI. [SPEC.md](SPEC.md) is the full
+design; this page is the short version for reviewers.
+
+## Architecture
+```mermaid
+flowchart LR
+  UI["ui: Streamlit (Mise)"] -->|JWT| API["api: FastAPI<br/>role from the JWT"]
+  API --> RW["follow-up rewrite"] --> R{"router<br/>(no LLM)"}
+  R -->|forbidden agent| X["fixed refusal"]
+  R --> A["agent: retrieval · sales<br/>kitchen · assistant"]
+  A --> LLM["llm: Qwen3-4B<br/>llama.cpp, GPU"]
+  A -->|MCP + JWT| MCP["mcp: /docs /sales<br/>/kitchen /secret"]
+  MCP --> QD[("Qdrant<br/>one collection per domain")]
+  MCP --> DD[("DuckDB<br/>sales CSVs")]
+  MCP --> RJ[("recipe JSON<br/>+ encrypted secret")]
+  MCP --> ER["bge-m3 + reranker<br/>CPU"]
+  ING["ingest (one-shot)"] --> QD & RJ
+```
+
+| Role | Demo user | Agents | Sees |
+| --- | --- | --- | --- |
+| baker | `ana` / `croissant` | retrieval, kitchen | recipes, food safety, general procedures |
+| sales | `sam` / `receipts` | sales | sales and ratings |
+| hr | `helen` / `rota` | retrieval | HR policies, general procedures |
+| co-founder | `carla` / `cheesecake` | assistant → all of the above | everything, plus the secret recipe |
+
+## How it runs
+1. **Login.** The api returns a JWT. The role comes only from it, never from the request body.
+2. **Follow-ups.** If the question follows another, one short LLM call rewrites it to stand alone
+   ("and the brownie?" → "How much time do I need to make the brownie?"). No chat history is replayed.
+3. **Routing.** bge-m3 similarity against example questions, limited to the role's agents. A
+   question that only fits another role's agent gets a fixed refusal, never a generated one.
+4. **Answer.** A PydanticAI agent with the role's persona calls its tools over MCP, at most 5 LLM
+   requests per question. The MCP server checks the JWT again and maps role → collections itself,
+   so the model can't widen access. Numbers (sales KPIs, scaled recipes, unit conversions) come
+   from code; the model only picks the tool and summarises.
+5. **Stream.** The api sends SSE events (`token`, `sources`, `artifact` for charts, `refusal`,
+   `not_found`, `done`), and every question is one Langfuse trace, with the secret recipe masked
+   before export.
+
+## Where to look
+| For | See |
+| --- | --- |
+| Access control (three layers, all in code) | SPEC §3, `config/roles.yaml`, `src/bakers/mcp/` |
+| Ingestion, manifest and the trap documents | SPEC §5, `config/manifest.yaml`, `src/bakers/ingest/` |
+| Agents, router, follow-ups | SPEC §4 and §9, `config/agents.yaml`, `prompts/`, `src/bakers/agents/` |
+| Sales and kitchen tools | SPEC §7–8, `src/bakers/sales/`, `src/bakers/kitchen/` |
+| Eval set, ablations, LLM comparison, latency | SPEC §13, `eval/questions.yaml`, `src/bakers/eval/` |
+| Tests | `tests/` (`pytest -m unit` in CI; integration and live tests need the stack) |
+
+## Results
+From SPEC §13 (Qwen3-4B, GTX 1050 Ti):
+- **Eval set:** 67 questions (47 dev, 20 test). Deterministic checks pass 47/47 on dev (tuned on)
+  and **15/20 on test**, the honest number. The 5 test misses are listed in SPEC §13.
+- **Retrieval:** dense + reranker, 100% hit@3 and MRR 0.974 on the 27 document questions. BM25
+  didn't help and stays off.
+- **LLM comparison:** Qwen3-4B 98% vs Ministral 3 3B 83% on dev; Qwen stays.
+- **Latency:** p50 9.2 s per answer, mostly the CPU reranker (≈7 s on document questions); sales
+  and kitchen answers start streaming in under 3 s (p50).
+- **Ingestion agent:** alone 86% label accuracy; combined with the rules 97%, with 100% trap recall.
 
 ## Data
 The test material lives in `docs/SDG_DSPractice_TechnicalTest_GenAI/` and is **git-ignored**
@@ -25,6 +88,11 @@ uv run bakers models pull    # GGUFs from config/models.yaml into models/, sha25
 docker compose up -d         # qdrant :6333, llm :8080 (GPU), embed :8081, rerank :8082, all on 127.0.0.1
 docker compose ps            # wait for (healthy)
 ```
+The same `up` runs `ingest` once (it indexes the dataset and writes `data/`), then starts `mcp`,
+the api on `127.0.0.1:8000` and the UI on **http://127.0.0.1:8501**. Log in as one of the demo
+users above. `curl 127.0.0.1:8000/ready` checks every backend; `uv run bakers ask --role sales
+"best sellers last month?"` answers one question from the terminal (needs the `compose.dev.yaml`
+override below for `mcp`).
 Plan B, generator on the host instead of Docker: see `compose.host-llm.yaml`.
 
 ## Evals and tracing (Langfuse)
